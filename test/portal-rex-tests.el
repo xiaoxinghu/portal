@@ -479,6 +479,9 @@ area announces no block's status unless BODY says so."
                     (push (plist-get (plist-get event :payload) :type) seen))))
            (parse (symbol-function 'portal-rex--parse))
            (quits 0))
+      ;; What connecting asks of each block is answered first, so that the
+      ;; only call left to wait is the one quit.
+      (portal-rex-tests--settle connection)
       (portal-fake-rex-command server :hold "session.list")
       (portal-fake-rex-command server :after "session.list"
                                :then [(:event (:type "one")) (:event (:type "two"))
