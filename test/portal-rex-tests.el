@@ -2948,7 +2948,7 @@ Each is (BUFFER-NAME OLD-STATE NEW-STATE NEW-MESSAGE), oldest first, from
         (should (equal (seq-take (mapcar #'cdr offered) 2) (list done asking)))
         (should (equal (sort (seq-drop (mapcar #'cdr offered) 2) :key #'buffer-name)
                        (list shell working)))
-        (dolist (case `((,asking "● question") (,working "◌ working") (,done "✓ done")))
+        (dolist (case `((,asking "● question") (,working "⋯ working") (,done "✓ done")))
           (should (string-search (cadr case) (car (rassq (car case) offered)))))
         (should (equal (portal-terminal--annotation asking) "  Clean up the task now?"))
         (should (equal (portal-terminal--annotation working) "  Reading slides.ts"))
@@ -3664,7 +3664,7 @@ The windows are as they were after."
                          ("● question" "*rex: work/asking*" "claude-code" "just now"
                           "Clean up the task now?")
                          ("✗ failed" "*rex: work/failed*" "codex" "just now" "API error")
-                         ("◌ working" "*rex: work/working*" "claude-code" "just now"
+                         ("⋯ working" "*rex: work/working*" "claude-code" "just now"
                           "Reading slides.ts"))))
         ;; The pickers' faces.
         (with-current-buffer "*Rex agents*"
@@ -3676,7 +3676,7 @@ The windows are as they were after."
           (goto-char (point-min))
           (tabulated-list-sort 0)
           (should (equal (mapcar #'car (portal-rex-tests--listed))
-                         '("● question" "✗ failed" "✓ done" "◌ working")))
+                         '("● question" "✗ failed" "✓ done" "⋯ working")))
           ;; How long ago, redrawn by g.
           (with-current-buffer "*rex: work/asking*"
             (setq portal-terminal--status
@@ -3975,20 +3975,20 @@ It has the target of a terminal view, as one shown in a window has, and no view.
         (portal-rex-tests--sidebar-drawn connection)
         (should (equal (portal-rex-tests--sidebar-rows)
                        '("work" "C claude claude-code ●" "Clean up the task now?"
-                         "C codex codex ✗" "API error" "portal" "P agent pi ◌")))
+                         "C codex codex ✗" "API error" "portal" "P agent pi ⋯")))
         (should (equal (portal-rex-tests--sidebar-at) "C codex codex ✗"))
         (funcall report "block:1" :state "done" :app "claude-code")
         (portal-rex-tests--sidebar-drawn connection)
         (should (equal (portal-rex-tests--sidebar-rows)
                        '("work" "C claude claude-code ✓" "C codex codex ✗" "API error"
-                         "portal" "P agent pi ◌")))
+                         "portal" "P agent pi ⋯")))
         ;; A block that closes leaves; a session made appears, dimmed.
         (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "claude"))
         (portal-rex-tests--session-event server "a" "block_closed" :block_id "block:2")
         (portal-fake-rex-command server :event (portal-rex-tests--event "later"))
         (portal-rex-tests--sidebar-drawn connection)
         (should (equal (portal-rex-tests--sidebar-rows)
-                       '("work" "C claude claude-code ✓" "portal" "P agent pi ◌" "later")))))))
+                       '("work" "C claude claude-code ✓" "portal" "P agent pi ⋯" "later")))))))
 
 (ert-deftest portal-terminal-sidebar-folds-a-session ()
   (portal-rex-tests--with (server)
@@ -4035,7 +4035,7 @@ It has the target of a terminal view, as one shown in a window has, and no view.
           (goto-char (window-point (get-buffer-window (current-buffer))))
           (call-interactively (keymap-lookup portal-terminal-sidebar-mode-map "RET")))
         (should (equal (portal-rex-tests--sidebar-rows)
-                       '("work" "claude" "web" "agent ●" "question" "shell ◌" "more")))))))
+                       '("work" "claude" "web" "agent ●" "question" "shell ⋯" "more")))))))
 
 (ert-deftest portal-terminal-sidebar-starts-a-block-in-the-session-at-point ()
   (portal-rex-tests--with (server)

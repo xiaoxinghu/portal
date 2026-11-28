@@ -65,6 +65,10 @@ resizes leave alone, and which \\[delete-other-windows] keeps."
   "Face of a program's name and initial on a row, and of a folded session's count."
   :group 'portal-terminal)
 
+(defface portal-terminal-sidebar-working '((t :inherit italic))
+  "Face of the name of a terminal whose program is working."
+  :group 'portal-terminal)
+
 (defface portal-terminal-sidebar-current '((t :inherit bold))
   "Face of the row of the terminal in use."
   :group 'portal-terminal)
@@ -96,7 +100,7 @@ that window originally showed."
     ("codex" . "\uEC81")                             ; nf-cod-openai
     ("copilot" . "\uEC1E")                           ; nf-cod-copilot
     ("pi" . "\U000F03FF")                            ; nf-md-pi
-    ("zsh" . "\uE6B9")                               ; nf-custom-zsh
+    ("zsh" . "\uEA85")                               ; nf-cod-terminal
     ("bash" . "\uEBCA")                              ; nf-cod-terminal_bash
     ("fish" . "\U000F023A")                          ; nf-md-fish
     ("tmux" . "\uEBC8")                              ; nf-cod-terminal_tmux
@@ -114,6 +118,28 @@ A program whose icon is not used, or that has none, has its initial in
 the icon's place and its name at the right of its row.  The icons here
 are Nerd Fonts': Claude's and OpenAI's came with 3.5."
   :type '(alist :key-type string :value-type string)
+  :group 'portal-terminal)
+
+(defcustom portal-terminal-sidebar-program-faces
+  '(("claude" . (:foreground "#D97757"))
+    ("claude-code" . (:foreground "#D97757"))
+    ("codex" . (:foreground "#10A37F"))
+    ("copilot" . (:foreground "#8A50D8"))
+    ("tmux" . (:foreground "#1BB91F"))
+    ("nvim" . (:foreground "#57A143"))
+    ("vim" . (:foreground "#019733"))
+    ("emacs" . (:foreground "#7F5AB6")))
+  "The face of a program's icon in the sidebar, by program.
+Each value is a face name or a face attribute plist such as
+\(:foreground \"#D97757\").  Programs not listed, or mapped to nil, use
+the default face.  Only applied when the program is drawn with an icon
+from `portal-terminal-sidebar-program-icons'; fallback initials keep
+`portal-terminal-sidebar-program'."
+  :type '(alist :key-type string
+                :value-type (choice (const :tag "Default" nil)
+                                    face
+                                    (plist :tag "Face attributes"
+                                           :key-type symbol :value-type sexp)))
   :group 'portal-terminal)
 
 (defcustom portal-terminal-sidebar-icon-fonts "Nerd Font\\| NF[MP]?-"
@@ -336,13 +362,18 @@ saying what its program said."
   (let* ((status (buffer-local-value 'portal-terminal--status buffer))
          (program (portal-terminal-sidebar--program buffer))
          (icon (and program (cdr (assoc program icons))))
+         (icon-face (and icon (cdr (assoc program portal-terminal-sidebar-program-faces))))
+         (styled-icon (and icon (if icon-face (propertize icon 'face icon-face) icon)))
          (initial (and program (not icon)
                        (propertize (upcase (truncate-string-to-width program 1))
                                    'face 'portal-terminal-sidebar-program)))
-         (prefix (concat indent (portal-terminal-sidebar--icon (or icon initial) icons) "  "))
+         (prefix (concat indent (portal-terminal-sidebar--icon (or styled-icon initial) icons) "  "))
+         (label-faces (delq nil (list (and (eq (plist-get status :state) 'working)
+                                           'portal-terminal-sidebar-working)
+                                      (and (not connection) 'portal-terminal-sidebar-terminal))))
          (lines (list (portal-terminal-sidebar--line
                        prefix (portal-terminal-sidebar--label buffer)
-                       (and (not connection) 'portal-terminal-sidebar-terminal)
+                       (if (cdr label-faces) label-faces (car label-faces))
                        (and program (not icon)
                             (propertize program 'face 'portal-terminal-sidebar-program))
                        width (portal-terminal-sidebar--mark status)))))
@@ -411,7 +442,7 @@ That of the narrowest window showing it, less a column at the right."
         (dolist (buffer blocks)
           (push buffer drawn)
           (unless (member id portal-terminal-sidebar--folded)
-            (portal-terminal-sidebar--insert-row buffer indent width icons connection id)))))
+            (portal-terminal-sidebar--insert-row buffer (concat indent " ") width icons connection id)))))
     (dolist (buffer (cdr tree))
       (push buffer drawn)
       (portal-terminal-sidebar--insert-row buffer " " width icons))

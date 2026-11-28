@@ -179,7 +179,7 @@ STATUS holds the other keys of `:status' in `portal-terminal-metadata'."
                              "C failed codex ✗"
                              "API error"
                              "C done claude-code ✓"
-                             "C working claude-code ◌"
+                             "C working claude-code ⋯"
                              "shell")))
         (should (string-suffix-p "…" (nth 1 lines)))
         ;; The message starts under the name.
@@ -199,7 +199,15 @@ STATUS holds the other keys of `:status' in `portal-terminal-metadata'."
                                            (1- (line-end-position)))
                                          'face)
                       face))
-          (forward-line 1))))))
+          (forward-line 1))
+        ;; A working row's name carries `portal-terminal-sidebar-working'; others do not.
+        (goto-char (point-min))
+        (forward-line 7)
+        (should (memq 'portal-terminal-sidebar-working
+                      (ensure-list (get-text-property (+ (line-beginning-position) 4) 'face))))
+        (forward-line 1)
+        (should-not (memq 'portal-terminal-sidebar-working
+                          (ensure-list (get-text-property (+ (line-beginning-position) 4) 'face))))))))
 
 (defmacro portal-sidebar-test--with-fonts (fonts &rest body)
   "Run BODY on a frame whose fonts for characters are FONTS.
@@ -243,11 +251,22 @@ as `face-font' gives it; a character not in it has no font."
         ;; and keeps its name, before the mark.  A terminal whose program
         ;; is not known has neither.
         (should (equal (portal-sidebar-test--rows)
-                       '("\uEC82 agent ◌" "\uE6B9 shell" "C other codex" "π letter"
+                       '("\uEC82 agent ⋯" "\uE6B9 shell" "C other codex" "π letter"
                          "F fishy fish" "A gravity agy ●" "Which?" "new")))
         ;; The names start in one column, two after the icon's.
         (dolist (line (portal-sidebar-test--lines))
           (should (string-match-p "\\` .  [^ ]" line)))
+        ;; Program icons take their face from `portal-terminal-sidebar-program-faces';
+        ;; unlisted icons stay default and fallback initials keep `portal-terminal-sidebar-program'.
+        (with-current-buffer portal-terminal-sidebar--name
+          (goto-char (point-min))
+          (should (equal (get-text-property (1+ (line-beginning-position)) 'face)
+                         (cdr (assoc "claude-code" portal-terminal-sidebar-program-faces))))
+          (forward-line 1)
+          (should-not (get-text-property (1+ (line-beginning-position)) 'face))
+          (forward-line 1)
+          (should (eq (get-text-property (1+ (line-beginning-position)) 'face)
+                      'portal-terminal-sidebar-program)))
         ;; A name ends its row until a mark does.
         (let ((lines (portal-sidebar-test--lines)))
           (should (= (string-width (nth 2 lines)) (string-width (nth 5 lines))))
@@ -257,7 +276,7 @@ as `face-font' gives it; a character not in it has no font."
         (let ((portal-terminal-sidebar-icon-fonts "Hannotate"))
           (with-current-buffer portal-terminal-sidebar--name (revert-buffer))
           (should (equal (seq-take (portal-sidebar-test--rows) 3)
-                         '("C agent claude-code ◌" "Z shell zsh" "\uEC81 other"))))))))
+                         '("C agent claude-code ⋯" "Z shell zsh" "\uEC81 other"))))))))
 
 (ert-deftest portal-terminal-sidebar-uses-an-icon-only-where-every-frame-draws-it ()
   ;; The sidebar is one buffer on every frame that shows it: an icon one

@@ -307,7 +307,7 @@ its messages: only the module's record can bring them."
             (portal-rex-list-agents)
             (redisplay t)
             (funcall report :state "working" :app "claude-code" :msg "Reading slides.ts")
-            (portal-rex-gui-tests--wait (lambda () (string-search "◌ working" (funcall row))))
+            (portal-rex-gui-tests--wait (lambda () (string-search "⋯ working" (funcall row))))
             (should (string-search (buffer-name buffer) (funcall row)))
             (should (string-search "Reading slides.ts" (funcall row)))
             (funcall report :state "blocked" :kind "question" :app "claude-code"

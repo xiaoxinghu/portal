@@ -315,7 +315,7 @@ That is (TERMINALS COLLECTION): TERMINALS as (STRING . BUFFER), in order."
         ;; Each marked in a column of one width after the name; a plain
         ;; terminal's is blank, and its context in line with the rest.
         (should (equal (mapcar cell (list asking done working failed plain))
-                       '("  ● question" "  ✓ done    " "  ◌ working "
+                       '("  ● question" "  ✓ done    " "  ⋯ working "
                          "  ✗ failed  " "            ")))
         (let ((string (car (rassq asking offered))))
           (should (eq (get-text-property (string-search "●" string) 'face string)

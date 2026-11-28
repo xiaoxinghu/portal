@@ -50,13 +50,13 @@ Consult for that, through `portal-terminal--reader-function'.")
   "Face of the status of a terminal whose program is done, not yet seen."
   :group 'portal-terminal)
 
-(defface portal-terminal-status-working '((t :inherit shadow))
+(defface portal-terminal-status-working '((t :inherit link :underline nil))
   "Face of the status of a terminal whose program is working."
   :group 'portal-terminal)
 
 (defcustom portal-terminal-status-marks
-  '((blocked . "●") (error . "✗") (done . "✓") (working . "◌"))
-  "The mark before each status word in the terminal pickers, by state.
+  '((blocked . "●") (error . "✗") (done . "✓") (working . "⋯"))
+  "The mark for each status state in the sidebar, pickers and agent list.
 The states are those of `:status' in `portal-terminal-metadata'.  Change
 them for a font without these characters; a state left out has no mark."
   :type '(alist :key-type (choice (const blocked) (const error) (const done) (const working))

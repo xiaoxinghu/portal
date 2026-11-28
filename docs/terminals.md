@@ -231,13 +231,13 @@ without one, how long ago it reported:
 ```
 *rex: work/claude*     ● question  portal  ~/portal  Clean up the task now?
 *rex: work/ken*        ✓ done      ken     ~/ken     12 min ago  zsh
-*rex: work/claude<2>*  ◌ working   portal  ~/portal  Reading slides.ts
+*rex: work/claude<2>*  ⋯ working   portal  ~/portal  Reading slides.ts
 *terminal: portal*                 portal  ~/portal  zsh
 ```
 
 The words are part of the candidate, so typing `question` or `working`
 keeps those blocks. The faces `portal-terminal-status-blocked`, `-error`,
-`-done` and `-working` inherit `warning`, `error`, `success` and `shadow`;
+`-done` and `-working` inherit `warning`, `error`, `success` and `link`;
 `portal-terminal-status-marks` sets the marks, for a font without them.
 
 Blocks that [wait for you](rex.md#what-a-blocks-program-is-doing), blocked
@@ -275,12 +275,12 @@ Portal's own terminals follow, with no heading, in the order they were made:
 
 ```
  workspace
- Z  ai                      zsh
- Z  shell                   zsh
- C  general            claude ◌
+  Z  ai                      zsh
+  Z  shell                   zsh
+  C  general            claude ⋯
  portal
- C  linux-web-vi… claude-code ●
-    approve Bash: git push
+  C  linux-web-vi… claude-code ●
+     approve Bash: git push
  obento
  Z  terminal: workspace     zsh
 ```
@@ -296,9 +296,13 @@ row without a status, so a label is cut the same as one comes and goes. The prog
 the app that reports its status, else the file name of the program in the
 terminal's foreground, once that is known. A blocked or failed row has a
 second line, with what its program said, cut to the window. A working row has
-the mark alone.
+the mark alone and its name in `portal-terminal-sidebar-working` (italic by
+default).
 
-`portal-terminal-sidebar-program-icons` maps a program to its icon, a string.
+`portal-terminal-sidebar-program-icons` maps a program to its icon, a string,
+and `portal-terminal-sidebar-program-faces` maps a program to its icon's face
+or color (brand colors out of the box for Claude Code, Codex, Copilot, tmux,
+Neovim, Vim and Emacs; plain shells stay in the default face).
 Out of the box they are the Nerd Fonts' glyphs for Claude Code, Codex, Copilot,
 pi, zsh, bash, fish, tmux, Neovim, Vim and Emacs; Claude's and OpenAI's came
 with Nerd Fonts 3.5. An icon is used only when every frame that shows the

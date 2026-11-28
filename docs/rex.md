@@ -632,7 +632,7 @@ that has a status, one row each, as `list-processes` lists processes:
  Status       Block                 App          Since       Message
  ✓ done       *rex: work/review*    claude-code  12 min ago
  ● question   *rex: portal/claude*  claude-code  just now    Clean up the task now?
- ◌ working    *rex: ken/claude*     claude-code  2 min ago   Reading slides.ts
+ ⋯ working    *rex: ken/claude*     claude-code  2 min ago   Reading slides.ts
 ```
 
 Since is how long ago the block's latest report came. A plain shell, a
