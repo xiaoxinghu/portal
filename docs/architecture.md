@@ -642,6 +642,18 @@ Emacs may read a `rex-block` record sent before the end after it, ahead
 of the `block_closed` behind it. The first paint
 asks for no palette, so the terminal keeps its theme's.
 
+Lisp knows a block's program before the core does. It attaches to every
+block's events, shown or not (`event_scope` `all`), so `portal-rex.el`
+asks each listed block for its `process` once, as it asks its status,
+and again after a loss, and follows `process_changed` with the same
+`seq` rule and label, besides root's `login`, which stands for a block
+that is starting. While the block is shown the core follows the same
+events, and the program told last is kept: `portal-terminal.el` takes a
+terminal's described program only when that description changes, so a
+record that says the same again, or nothing before the core has asked,
+keeps what Lisp heard since. The title and directory of a block not
+shown stay unknown.
+
 The stream and its terminal stay until the buffer goes, shown or not, so
 the first paint happens once per block per Emacs, and a buffer shown again
 is current at once. Closing the view closes the stream, which ends it on

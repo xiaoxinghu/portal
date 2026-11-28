@@ -479,6 +479,9 @@ area announces no block's status unless BODY says so."
                     (push (plist-get (plist-get event :payload) :type) seen))))
            (parse (symbol-function 'portal-rex--parse))
            (quits 0))
+      ;; What connecting asks of each block is answered first, so that the
+      ;; only call left to wait is the one quit.
+      (portal-rex-tests--settle connection)
       (portal-fake-rex-command server :hold "session.list")
       (portal-fake-rex-command server :after "session.list"
                                :then [(:event (:type "one")) (:event (:type "two"))
@@ -785,20 +788,29 @@ order."
 (defun portal-rex-tests--asked (server connection &optional statuses)
   "Return the methods that CONNECTION has asked the fake SERVER for, in order.
 Each is returned once: a later call returns those asked for since.  The
-blocks' status asks are left out, unless STATUSES."
+asks a list of blocks makes of each block are left out: those for its
+status unless STATUSES, those for its processes unless STATUSES is
+`programs'.  A kill's ask for processes comes straight after its ask for
+the input mode, and stays."
   ;; Requests are answered in order, and reports written in order.
   (portal-rex-call connection "server.version")
   (portal-fake-rex-command server :fragment 0)
-  (let ((requests (cl-remove-if-not (lambda (report) (plist-member report :request))
-                                    (portal-fake-rex-reports server))))
+  (let* ((requests (cl-remove-if-not (lambda (report) (plist-member report :request))
+                                     (portal-fake-rex-reports server)))
+         (methods (mapcar (lambda (report) (plist-get (plist-get report :request) :method))
+                          requests))
+         (before (cons nil methods)))
     (setf (portal-fake-rex-reports server)
           (cl-set-difference (portal-fake-rex-reports server) requests))
     (cl-remove-if (lambda (method)
-                    (or (equal method "server.version")
-                        (and (not statuses)
-                             (equal method "com.superlogical.terminal.program_status"))))
-                  (mapcar (lambda (report) (plist-get (plist-get report :request) :method))
-                          requests))))
+                    (let ((previous (pop before)))
+                      (or (equal method "server.version")
+                          (and (not statuses)
+                               (equal method "com.superlogical.terminal.program_status"))
+                          (and (not (eq statuses 'programs))
+                               (equal method "com.superlogical.terminal.process")
+                               (not (equal previous "com.superlogical.terminal.input_mode"))))))
+                  methods)))
 
 (defun portal-rex-tests--shell (pid &optional depth)
   "Return a process reply for a zsh block under login, its shell PID.
@@ -1003,13 +1015,217 @@ With no answer left, a question fails the test."
             (should (equal (portal-terminal--annotation buffer)
                            (propertize "  vim" 'face 'completions-annotations)))
             ;; Once its view closes, what it reported goes stale, but for
-            ;; its directory.
+            ;; its directory, and its program, which Emacs follows itself.
             (setq portal-view--target nil)
             (run-hooks 'portal-view-close-hook)
             (should (equal (portal-terminal-metadata)
                            (list :name "*rex: fake/shell*" :project nil :directory directory
-                                 :title nil :program nil :progress nil :exited nil :quick nil :status nil))))
+                                 :title nil :program "vim" :progress nil :exited nil :quick nil
+                                 :status nil))))
         (delete-directory directory t)))))
+
+;;; What a block runs, before a window shows it
+
+(defun portal-rex-tests--claude (pid)
+  "Return a process reply for a block whose zsh, its PID, runs Claude Code.
+Claude Code runs as its version's file, under the name it was started by."
+  (portal-rex-tests--shell
+   pid '(("2.1.332" "claude" :path "/Users/someone/.local/share/claude/versions/2.1.332"))))
+
+(defun portal-rex-tests--program (buffer)
+  "Return BUFFER's program, as its metadata gives it.
+BUFFER is a buffer or its name."
+  (plist-get (portal-terminal-metadata (get-buffer buffer)) :program))
+
+(defun portal-rex-tests--runs (server block &rest foreground)
+  "Make the fake SERVER's BLOCK say that FOREGROUND is in its foreground now.
+FOREGROUND is the process's fields, nil for none."
+  (portal-fake-rex-command server :block_event block :name "process_changed"
+                           :payload (list :generation 1 :foreground (or foreground :null))))
+
+(ert-deftest portal-rex-a-blocks-program-is-known-before-it-is-shown ()
+  (portal-rex-tests--with (server)
+    (portal-fake-rex-command server :sessions [(:session_id "session:a" :label "work")])
+    (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "agent")
+                              (portal-rex-tests--block "2" "shell")
+                              (portal-rex-tests--block "3" "starting"))
+    (portal-fake-rex-command server :terminal "block:1" :process (portal-rex-tests--claude 40))
+    (portal-fake-rex-command server :terminal "block:2" :process (portal-rex-tests--shell 50))
+    ;; A block that is starting has root's login in the foreground.
+    (let ((login '(:pid 59 :user_id 0 :user "root" :name "login" :path "/usr/bin/login")))
+      (portal-fake-rex-command server :terminal "block:3"
+                               :process (list :child login :foreground login :last_exit :null)))
+    (let* ((connection (portal-rex-tests--connect server))
+           (agent (portal-rex-block-buffer connection "block:1"))
+           (shell (portal-rex-block-buffer connection "block:2"))
+           (starting (portal-rex-block-buffer connection "block:3")))
+      (portal-rex-tests--settle connection)
+      ;; No window has shown them, and each says what it runs.
+      (should-not (cl-some (lambda (buffer) (buffer-local-value 'portal-view--target buffer))
+                           (list agent shell starting)))
+      (should (equal (portal-rex-tests--program agent) "claude"))
+      (should (equal (portal-rex-tests--program shell) "zsh"))
+      (should-not (portal-rex-tests--program starting))
+      ;; The picker's annotation says it.
+      (should (equal (portal-terminal--annotation agent)
+                     (propertize "  claude" 'face 'completions-annotations)))
+      ;; Each block once, as it is asked its status.
+      (should (equal (portal-rex-tests--asked server connection 'programs)
+                     '("session.attach_all" "session.list_blocks"
+                       "com.superlogical.terminal.program_status"
+                       "com.superlogical.terminal.program_status"
+                       "com.superlogical.terminal.program_status"
+                       "com.superlogical.terminal.process" "com.superlogical.terminal.process"
+                       "com.superlogical.terminal.process")))
+      ;; A block made later is asked once it has a buffer.
+      (portal-fake-rex-command server :terminal "block:4"
+                               :process (portal-rex-tests--shell 70 '(("vim" "vim"))))
+      (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "agent")
+                                (portal-rex-tests--block "2" "shell")
+                                (portal-rex-tests--block "3" "starting")
+                                (portal-rex-tests--block "4" "notes"))
+      (portal-rex-tests--session-event server "a" "block_created" :block_id "block:4")
+      (portal-rex-tests--settle connection)
+      (should (equal (portal-rex-tests--program "*rex: work/notes*") "vim"))
+      (should (equal (portal-rex-tests--asked server connection 'programs)
+                     '("session.list_blocks" "com.superlogical.terminal.program_status"
+                       "com.superlogical.terminal.process"))))))
+
+(ert-deftest portal-rex-a-blocks-program-follows-its-events ()
+  (portal-rex-tests--with (server)
+    (portal-fake-rex-command server :terminal "block:fake-1" :process (portal-rex-tests--shell 40))
+    ;; The answer is held back while the block starts vim: it says zsh,
+    ;; and comes after the event that overtook it.
+    (portal-fake-rex-command server :hold "com.superlogical.terminal.process")
+    (let* ((connection (portal-rex-tests--connect server))
+           (buffer (portal-rex-block-buffer connection "block:fake-1"))
+           changed
+           (portal-terminal--changed-functions
+            (list (lambda (state) (push (list (buffer-name) state) changed)))))
+      (portal-fake-rex-request server "com.superlogical.terminal.process")
+      (portal-rex-tests--runs server "block:fake-1" :pid 41 :user_id 501 :name "vim" :argv0 "vim")
+      (portal-rex-tests--settle connection)
+      (should (equal (portal-rex-tests--program buffer) "vim"))
+      (portal-fake-rex-command server :release "com.superlogical.terminal.process")
+      (portal-rex-tests--settle connection)
+      (should (equal (portal-rex-tests--program buffer) "vim"))
+      ;; What lists terminals hears of each change, once.
+      (should (equal changed `((,(buffer-name buffer) (:program "vim")))))
+      ;; Back at the prompt; a script, by its own name; nothing.
+      (portal-rex-tests--runs server "block:fake-1" :pid 40 :user_id 501 :name "zsh" :argv0 "-zsh")
+      (portal-rex-tests--settle connection)
+      (should (equal (portal-rex-tests--program buffer) "zsh"))
+      (portal-rex-tests--runs server "block:fake-1" :pid 42 :user_id 501 :name "python3.13"
+                              :argv0 "python3" :script "/usr/local/bin/build-site")
+      (portal-rex-tests--settle connection)
+      (should (equal (portal-rex-tests--program buffer) "build-site"))
+      (portal-rex-tests--runs server "block:fake-1")
+      (portal-rex-tests--settle connection)
+      (should-not (portal-rex-tests--program buffer))
+      ;; Another creator's event, and one of a block Emacs has no buffer
+      ;; for, change nothing.
+      (setq changed nil)
+      (portal-fake-rex-command server :event
+                               '(:type "session_event"
+                                 :payload (:session_id "session:fake-1"
+                                           :event (:type "block_event"
+                                                   :payload (:block_id "block:fake-1"
+                                                             :creator_name "com.example.other"
+                                                             :name "process_changed"
+                                                             :payload (:foreground (:name "x")))))))
+      (portal-rex-tests--runs server "block:none" :pid 9 :user_id 501 :name "vim")
+      (portal-rex-tests--settle connection)
+      (should-not (portal-rex-tests--program buffer))
+      (should-not changed))))
+
+(ert-deftest portal-rex-a-blocks-program-when-the-server-cannot-say ()
+  (portal-rex-tests--with (server)
+    (portal-fake-rex-command server :sessions [(:session_id "session:a" :label "work")])
+    (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "api")
+                              (portal-rex-tests--block "2" "shell"))
+    (portal-fake-rex-command server :terminal "block:1" :process (portal-rex-tests--shell 40))
+    (portal-fake-rex-command server :terminal "block:2" :process (portal-rex-tests--shell 50))
+    ;; One block's ask fails: the other has its program, and the first
+    ;; follows its events from then on.  Nothing is said.
+    (portal-fake-rex-command server :after "com.superlogical.terminal.process"
+                             :then [(:error "com.superlogical.terminal.process"
+                                            :code "internal" :message "busy" :status 500)])
+    (let (connection)
+      (should (equal (portal-rex-tests--messages
+                       (setq connection (portal-rex-tests--connect server))
+                       (portal-rex-tests--settle connection))
+                     ""))
+      (should (equal (mapcar #'portal-rex-tests--program '("*rex: work/api*" "*rex: work/shell*"))
+                     '("zsh" nil)))
+      (portal-rex-tests--runs server "block:2" :pid 50 :user_id 501 :name "zsh" :argv0 "-zsh")
+      (portal-rex-tests--settle connection)
+      (should (equal (portal-rex-tests--program "*rex: work/shell*") "zsh"))
+      (portal-rex-disconnect connection))
+    ;; A server without the method: no block has a program, nothing is
+    ;; said, and a block made later is not asked.
+    (portal-fake-rex-command server :error "com.superlogical.terminal.process"
+                             :code "method_not_found"
+                             :message "method not found: \"process\"" :status 404)
+    (let (connection)
+      (should (equal (portal-rex-tests--messages
+                       (setq connection (portal-rex-tests--connect server))
+                       (portal-rex-tests--settle connection))
+                     ""))
+      (should-not (cl-some #'portal-rex-tests--program (portal-rex-buffers connection)))
+      (portal-rex-tests--asked server connection)
+      (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "api")
+                                (portal-rex-tests--block "3" "later"))
+      (portal-rex-tests--session-event server "a" "block_created" :block_id "block:3")
+      (portal-rex-tests--settle connection)
+      (should (get-buffer "*rex: work/later*"))
+      (should (equal (portal-rex-tests--asked server connection 'programs)
+                     '("session.list_blocks" "com.superlogical.terminal.program_status"))))))
+
+(ert-deftest portal-rex-a-shown-blocks-program-is-the-last-told ()
+  ;; The native module describes a shown block's program from the same
+  ;; events; the graphical suite drives it.  Here the description is given.
+  (portal-rex-tests--with (server)
+    (portal-fake-rex-command server :terminal "block:fake-1"
+                             :process (portal-rex-tests--shell 40 '(("vim" "vim"))))
+    (let* ((connection (portal-rex-tests--connect server))
+           (buffer (portal-rex-block-buffer connection "block:fake-1"))
+           (state (list :title "" :program "" :exited nil :rex (list :state "attaching"))))
+      (portal-rex-tests--settle connection)
+      (with-current-buffer buffer
+        (setq portal-view--target "terminal:99")
+        (cl-letf (((symbol-function 'portal--inspect) (lambda (_target) state)))
+          (unwind-protect
+              (progn
+                ;; Before it has asked, the terminal knows no program: what
+                ;; Emacs knew stays.
+                (portal-terminal--changed "terminal:99")
+                (should (equal (portal-rex-tests--program buffer) "vim"))
+                ;; The terminal hears vim end; Emacs's event comes after.
+                (setq state (plist-put state :program "zsh"))
+                (portal-terminal--changed "terminal:99")
+                (should (equal (portal-rex-tests--program buffer) "zsh"))
+                ;; Emacs hears of a program before the terminal does, and a
+                ;; description that says what it said before keeps it.
+                (portal-rex-tests--runs server "block:fake-1"
+                                        :pid 43 :user_id 501 :name "less" :argv0 "less")
+                (portal-rex-tests--settle connection)
+                (should (equal (portal-rex-tests--program buffer) "less"))
+                (setq state (plist-put state :title "notes"))
+                (portal-terminal--changed "terminal:99")
+                (should (equal (portal-rex-tests--program buffer) "less"))
+                (setq state (plist-put state :program "less"))
+                (portal-terminal--changed "terminal:99")
+                (should (equal (portal-rex-tests--program buffer) "less"))
+                ;; A block kept open after its program ended runs nothing,
+                ;; whatever comes later.
+                (setq state (plist-put (plist-put state :program "") :exited t))
+                (portal-terminal--changed "terminal:99")
+                (should-not (portal-rex-tests--program buffer))
+                (portal-rex-tests--runs server "block:fake-1"
+                                        :pid 40 :user_id 501 :name "zsh" :argv0 "-zsh")
+                (portal-rex-tests--settle connection)
+                (should-not (portal-rex-tests--program buffer)))
+            (setq portal-view--target nil)))))))
 
 (ert-deftest portal-rex-buffers-follow-blocks ()
   (portal-rex-tests--with (server)
@@ -1253,13 +1469,18 @@ With no answer left, a question fails the test."
     (let* ((first (portal-rex-tests--connect left))
            (second (portal-rex-tests--connect right))
            (refuse (lambda () (not portal-rex-block-id)))
+           ;; What a list asks of each block is left out: a kill asks the
+           ;; input mode first.
            (requests (lambda (server)
-                       (remove "com.superlogical.terminal.program_status"
-                               (mapcar (lambda (report)
-                                         (plist-get (plist-get report :request) :method))
-                                       (cl-remove-if-not
-                                        (lambda (report) (plist-member report :request))
-                                        (portal-fake-rex-reports server)))))))
+                       (cl-remove-if
+                        (lambda (method)
+                          (member method '("com.superlogical.terminal.program_status"
+                                           "com.superlogical.terminal.process")))
+                        (mapcar (lambda (report)
+                                  (plist-get (plist-get report :request) :method))
+                                (cl-remove-if-not
+                                 (lambda (report) (plist-member report :request))
+                                 (portal-fake-rex-reports server)))))))
       ;; Two servers may both have a block:1.
       (should (equal (portal-rex-tests--names first) '("*rex: left/one*" "*rex: left/two*")))
       (should (equal (portal-rex-tests--names second) '("*rex: right/one*")))
@@ -1625,7 +1846,8 @@ With no answer left, a question fails the test."
            (portal-rex-tests--until connection
                                     (lambda () (not (portal-rex-connection-id connection)))))
          (should-not (portal-rex-buffers))))
-      (should-not (cl-intersection (cons "block.close" portal-rex-tests--asks)
+      ;; A kill would ask the input mode, which a list never does.
+      (should-not (cl-intersection '("block.close" "com.superlogical.terminal.input_mode")
                                    (mapcar (lambda (report)
                                              (plist-get (plist-get report :request) :method))
                                            (portal-fake-rex-reports server))
@@ -3847,7 +4069,7 @@ It has the target of a terminal view, as one shown in a window has, and no view.
               (should (equal (portal-rex-tests--sidebar-rows)
                              '("workspace" "ai" "shell"
                                ;; Cut to the window, the program and the mark kept.
-                               "portal" "C linux-web-… claude-code ●" "approve Bash: git push"
+                               "portal" "C linux-web… claude-code ●" "approve Bash: git push"
                                "obento"
                                "terminal: workspace")))
               (with-current-buffer portal-terminal-sidebar--name
@@ -3867,7 +4089,7 @@ It has the target of a terminal view, as one shown in a window has, and no view.
                 (goto-char (point-min))
                 (should (looking-at " workspace"))
                 (forward-line 1)
-                (should (looking-at "    ai"))))
+                (should (looking-at "     ai"))))
             ;; A block's row is an Embark terminal target.
             (portal-rex-tests--sidebar
               (portal-rex-tests--sidebar-on "shell")
@@ -3878,6 +4100,25 @@ It has the target of a terminal view, as one shown in a window has, and no view.
                 (should (equal (cadr (portal-terminal-embark--sidebar-target))
                                (buffer-name shell))))))
         (portal-rex-tests--end-own-terminal own)))))
+
+(ert-deftest portal-terminal-sidebar-names-the-program-of-a-block-never-shown ()
+  ;; What tells an idle agent from a shell, before any window shows them.
+  (portal-rex-tests--with (server)
+    (portal-fake-rex-command server :sessions [(:session_id "session:a" :label "work")])
+    (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "agent")
+                              (portal-rex-tests--block "2" "shell"))
+    (portal-fake-rex-command server :terminal "block:1" :process (portal-rex-tests--claude 40))
+    (portal-fake-rex-command server :terminal "block:2" :process (portal-rex-tests--shell 50))
+    (let ((connection (portal-rex-tests--connect server)))
+      (portal-rex-tests--settle connection)
+      (portal-rex-tests--sidebar
+        (should (equal (portal-rex-tests--sidebar-rows)
+                       '("work" "C agent claude" "Z shell zsh")))
+        ;; The shell starts vim, and the row says so with no key pressed.
+        (portal-rex-tests--runs server "block:2" :pid 51 :user_id 501 :name "vim" :argv0 "vim")
+        (portal-rex-tests--sidebar-drawn connection)
+        (should (equal (portal-rex-tests--sidebar-rows)
+                       '("work" "C agent claude" "V shell vim")))))))
 
 ;; Next, previous and by index walk the sidebar's order, the terminals'
 ;; and not the window's: shown or not, a block keeps its place.
