@@ -4069,7 +4069,7 @@ It has the target of a terminal view, as one shown in a window has, and no view.
               (should (equal (portal-rex-tests--sidebar-rows)
                              '("workspace" "ai" "shell"
                                ;; Cut to the window, the program and the mark kept.
-                               "portal" "C linux-web-… claude-code ●" "approve Bash: git push"
+                               "portal" "C linux-web… claude-code ●" "approve Bash: git push"
                                "obento"
                                "terminal: workspace")))
               (with-current-buffer portal-terminal-sidebar--name
@@ -4089,7 +4089,7 @@ It has the target of a terminal view, as one shown in a window has, and no view.
                 (goto-char (point-min))
                 (should (looking-at " workspace"))
                 (forward-line 1)
-                (should (looking-at "    ai"))))
+                (should (looking-at "     ai"))))
             ;; A block's row is an Embark terminal target.
             (portal-rex-tests--sidebar
               (portal-rex-tests--sidebar-on "shell")
