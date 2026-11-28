@@ -34,6 +34,11 @@ never by the shell changing directory.")
 (defvar-local portal-terminal--program nil
   "The executable of the process in the foreground of its terminal, or nil.
 That is the shell at a prompt and the program while one runs.")
+(defvar-local portal-terminal--described-program nil
+  "The program its terminal last described, or nil.
+A description takes the program only when this changes, so that one that
+says the same again keeps a program learned since from elsewhere, as Rex
+tells of a block's.")
 (defvar-local portal-terminal--progress nil "The last OSC 9;4 progress state, or nil.")
 (defvar-local portal-terminal--exited nil "Whether its program has exited.")
 (defvar-local portal-terminal--status nil
@@ -51,7 +56,9 @@ value is a number that orders such buffers by when they were made.")
 (defvar portal-terminal--changed-functions nil
   "Functions called with what a terminal described, in its buffer.
 They run each time Portal caches a terminal's facts, after it has, with
-the plist `portal--inspect' returned.")
+the plist `portal--inspect' returned.  They also run when Portal learns
+a terminal's program elsewhere, as from a Rex server for a block, with a
+plist of `:program' alone.")
 (defvar portal-terminal--native-maps)
 (declare-function portal-terminal-refresh-bindings "portal-terminal-bindings" ())
 (declare-function portal-terminal-quick--display "portal-terminal-quick" (buffer))
@@ -284,8 +291,9 @@ is noted within about a second of starting.
 
 A terminal whose program runs elsewhere, a Rex block, has a buffer
 before its view first opens: until then, Portal knows only its name,
-project and status.  Its `:program' is the foreground process as Rex
-labels it.
+project, program and status.  Its `:program' is the foreground process
+as Rex labels it, known for every block, shown or not, once the server
+has answered.
 
 Only a Rex block has a `:status', from what its program reports to Rex,
 as Claude Code does: a plist of `:state', `blocked', `error', `done' or
@@ -329,8 +337,11 @@ ordinary file commands, and `list-buffers-directory', for buffer lists."
           (program (plist-get state :program))
           (progress (plist-get state :progress))
           (directory (portal-terminal--local-directory (plist-get state :pwd))))
+      (setq program (and (stringp program) (not (string-empty-p program)) program))
+      (unless (equal program portal-terminal--described-program)
+        (setq portal-terminal--described-program program
+              portal-terminal--program program))
       (setq portal-terminal--title (and (stringp title) (not (string-empty-p title)) title)
-            portal-terminal--program (and (stringp program) (not (string-empty-p program)) program)
             portal-terminal--progress (and (stringp progress) (not (string-empty-p progress)) progress))
       (when directory
         (setq portal-terminal--directory directory

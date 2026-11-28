@@ -463,17 +463,25 @@ way. A block made to stay after its program ends, such as one started with
 `rex run --keep-open`, keeps its buffer, and its mode line shows
 `:exited` a quarter of a second later, as a local terminal's does.
 
-Until a window first shows a block's buffer, Portal knows none of these:
-the buffer is listed by its name and project alone, and its directory is
-the one a terminal started from Emacs started in, or unknown, with your
-home as its `default-directory`, for a block made elsewhere. Emacs hears of a block's details only
-from the sessions it has attached to, which it does as it shows their
-blocks; asking every block when Emacs connects would cost three questions
-per block for answers that would then go stale. When a window first shows
-the buffer, Portal asks the block for each detail once, and follows its
-changes from then on, whether a window shows it or not. Closing the view
-with `C-c C-k` forgets the title, program and exit until the view opens
-again; the directory stays.
+Until a window first shows a block's buffer, Portal knows its program
+and none of the others: the buffer is listed by its name, project,
+program and [status](#what-a-blocks-program-is-doing), and its directory
+is the one a terminal started from Emacs started in, or unknown, with
+your home as its `default-directory`, for a block made elsewhere. The
+program is what tells an idle agent, which reports no status, from a
+shell, so Portal asks each block for it once it has a buffer, as it asks
+its status, without waiting for the answer, and again when a lost
+connection comes back; from then on the server's events keep it current,
+shown or not. Straight after connecting, a block running Claude Code is
+`claude` in the chooser and the
+[sidebar](terminals.md#the-sidebar). A server that cannot
+say leaves the program unknown until a window shows the block, and says
+nothing. When a window first shows the buffer, Portal asks the block for
+each of its details once, and follows their changes from then on,
+whether a window shows it or not; while it is shown, the program is the
+one told last, by the view or by Emacs, which hear of each change from
+the same events. Closing the view with `C-c C-k` forgets the title and
+exit until the view opens again; the directory and the program stay.
 
 `portal-rex-block-directory` holds the block's directory as a path on its
 server's machine. Every server Portal connects to is on this machine, so it

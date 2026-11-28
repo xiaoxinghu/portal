@@ -190,7 +190,7 @@ too, from the moment Emacs connects, whether or not a window has shown it
 yet: it is listed, chosen and cycled to like the others, and showing it
 opens its view. Its details come from its server, as
 [the Rex guide](rex.md#a-blocks-details) says; until a window first shows
-it, Portal knows only its name and project.
+it, Portal knows only its name, project, program and status.
 
 `(portal-terminal-start DIRECTORY PROGRAM ARGUMENTS NAME)` runs PROGRAM with
 literal ARGUMENTS in a new terminal, optionally named NAME, and shows it with
@@ -294,7 +294,8 @@ right. A row ends with the mark of what its
 faces and with `portal-terminal-status-marks`; the mark's place is kept on a
 row without a status, so a label is cut the same as one comes and goes. The program is
 the app that reports its status, else the file name of the program in the
-terminal's foreground, once that is known. A blocked or failed row has a
+terminal's foreground, once that is known: for a Rex block, a moment
+after Emacs connects, whether a window has shown it or not. A blocked or failed row has a
 second line, with what its program said, cut to the window. A working row has
 the mark alone and its name in `portal-terminal-sidebar-working` (italic by
 default).

@@ -221,9 +221,12 @@ its messages: only the module's record can bring them."
 (ert-deftest portal-rex-gui-a-blocks-status-is-asked-again-after-a-loss ()
   :tags '(:gui)
   ;; Nothing is replayed after a loss: what a block's program reported
-  ;; meanwhile comes from asking the block again once Emacs is back, for
-  ;; a block no window has shown.
+  ;; meanwhile, and what it runs, come from asking the block again once
+  ;; Emacs is back, for a block no window has shown.
   (portal-fake-rex-with (server)
+    (portal-fake-rex-command server :terminal "block:fake-1"
+                             :process '(:foreground (:pid 7 :name "zsh" :argv0 "-zsh")
+                                        :last_exit :null))
     (let* ((portal-rex-socket (portal-fake-rex-socket server))
            (connection (portal-rex-connect))
            (buffer (portal-rex-block-buffer connection "block:fake-1"))
@@ -243,16 +246,22 @@ its messages: only the module's record can bring them."
           (progn
             (funcall report "working" "1")
             (portal-rex-gui-tests--wait (lambda () (eq (funcall state) 'working)))
+            (should (equal (plist-get (portal-terminal-metadata buffer) :program) "zsh"))
             (portal-fake-rex-command server :upgrade "refuse")
             (portal-fake-rex-command server :drop_control t)
             (portal-rex-gui-tests--wait (lambda () (not (portal-rex-live-p connection))))
-            ;; The turn ends while Emacs is away.
+            ;; The turn ends while Emacs is away, and the shell starts vim.
             (funcall report "done" "2")
+            (portal-fake-rex-command server :terminal "block:fake-1"
+                                     :process '(:foreground (:pid 8 :name "vim" :argv0 "vim")
+                                                :last_exit :null))
             (should (eq (funcall state) 'working))
             (portal-fake-rex-command server :upgrade "ok")
             (portal-rex-gui-tests--wait (lambda () (eq (funcall state) 'done)) 10)
             (should (equal (reverse changes) '((nil working) (working done))))
-            (should (plist-get (plist-get (portal-terminal-metadata buffer) :status) :waiting)))
+            (should (plist-get (plist-get (portal-terminal-metadata buffer) :status) :waiting))
+            (portal-rex-gui-tests--wait
+             (lambda () (equal (plist-get (portal-terminal-metadata buffer) :program) "vim"))))
         (mapc #'portal-rex-disconnect (portal-rex-connections))))))
 
 (ert-deftest portal-rex-gui-the-echo-area-says-a-block-asks ()
