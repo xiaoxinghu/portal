@@ -1304,7 +1304,11 @@ quits for `quit'.  Returns the question's message."
                                  (lambda ()
                                    (gui-set-selection 'CLIPBOARD "from Emacs again")
                                    (portal-linux-gui--pause 0.3)
-                                   (portal-linux-terminal--set-clipboard nil))
+                                   (portal-linux-terminal--set-clipboard nil)
+                                   ;; Emacs hears it lost the clipboard when it
+                                   ;; next reads its events, later while busy.
+                                   (portal-linux-gui--wait
+                                    (lambda () (not (gui-backend-selection-owner-p 'CLIPBOARD)))))
                                  (lambda ()
                                    (should (eql 0 (call-process-shell-command
                                                    "printf '\\211PNG' | wl-copy --type image/png"))))))
