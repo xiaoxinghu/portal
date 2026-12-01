@@ -324,6 +324,25 @@ That is (TERMINALS COLLECTION): TERMINALS as (STRING . BUFFER), in order."
                                        (car (rassq done offered)))
                     'portal-terminal-status-done))
         (should (eq (face-attribute 'portal-terminal-status-done :inherit) 'success))
+        ;; Seen, a finished block keeps its place and its mark, dimmed: it
+        ;; still waits.
+        (with-current-buffer done
+          (setq portal-terminal--status (plist-put portal-terminal--status :seen t)))
+        (with-current-buffer failed
+          (setq portal-terminal--status (plist-put portal-terminal--status :seen t)))
+        (let ((offered (portal-choose-test--offered #'portal-terminal-choose)))
+          (should (equal (mapcar #'cdr offered) (list done asking failed working plain)))
+          (dolist (case `((,done "✓" portal-terminal-status-seen)
+                          (,failed "✗" portal-terminal-status-seen)
+                          (,asking "●" portal-terminal-status-blocked)))
+            (let ((string (car (rassq (car case) offered))))
+              (should (eq (get-text-property (string-search (nth 1 case) string) 'face string)
+                          (nth 2 case))))))
+        (should (eq (face-attribute 'portal-terminal-status-seen :inherit) 'shadow))
+        (with-current-buffer done
+          (setq portal-terminal--status (plist-put portal-terminal--status :seen nil)))
+        (with-current-buffer failed
+          (setq portal-terminal--status (plist-put portal-terminal--status :seen nil)))
         ;; The message beside it, cut short; how long ago, for a waiting
         ;; block without one; then the program, as before.
         (should (equal (portal-terminal--annotation asking) "  Clean up the task now?"))

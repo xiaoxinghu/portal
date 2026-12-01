@@ -61,12 +61,16 @@ The one Rex client whose size a block has, as the server decides; every other cl
 _Avoid_: active client, controlling client, focus (which client has the keyboard)
 
 **Status**:
-What the program in a block says it is doing, as Rex keeps its reports: working, blocked on a question or a permission, done or failed. One value per block, the most urgent of its program's reports, for every block whether shown or not. Done and failed count only until the block's buffer is used after the report arrived: then they are seen.
+What the program in a block says it is doing, as Rex keeps its reports: working, blocked on a question or a permission, done or failed. One value per block, the most urgent of its program's reports, for every block whether shown or not. It stays until the program reports again or the block ends: looking at a block changes nothing it is.
 _Avoid_: state (the connection's), activity, progress (a terminal's OSC 9;4)
 
 **Waiting**:
-A block waits while its status is blocked, or done or failed and not yet seen: it needs you. The one test every surface that counts or lists such blocks uses.
+A block waits while its status is blocked, done or failed: you have not finished with it. Being finished with it is ending it. The one test every surface that counts or lists such blocks uses.
 _Avoid_: idle (a shell at its prompt), pending, unread
+
+**Seen**:
+A report is seen once the block's buffer has been used after it arrived. It is only said, to tell a block that has just finished from one already read; it decides nothing, and a seen block still waits.
+_Avoid_: read, settled, acknowledged
 
 ## System-wide
 

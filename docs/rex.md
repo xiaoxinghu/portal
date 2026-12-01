@@ -567,6 +567,7 @@ status, or nil:
 | `:app` | The program that reported, such as `"claude-code"`, or nil. |
 | `:time` | When Emacs heard of the report, as `float-time` gives it. |
 | `:waiting` | Non-nil while the block waits for you. |
+| `:seen` | Non-nil once its buffer has been used since the report arrived. |
 
 A program may keep several reports at once, as Claude Code keeps one for
 each subagent and background shell beside its own: the status is the most
@@ -574,17 +575,30 @@ urgent of them, blocked first, then failed, done and working. Their text
 is shown as plain text: control characters become spaces, and marks that
 reorder text are taken out.
 
-A block *waits* while it is blocked, and once it is done or has failed,
-until you use its buffer: until its terminal is in the selected window of
-the frame you are typing in. From then on that report is seen, and the
-status is nil, as it is for a program that is idle or says nothing. A
-report that arrives while you are using the buffer is seen at once. A
-block that is blocked waits until the program reports again, seen or not.
-Reports that were there when Emacs connected count as new.
+A block *waits* while it is blocked, done or failed: until its program
+reports again, working, idle or anything else, or the block ends. The
+status is what the program last reported, and looking at a block changes
+nothing it is: a finished block waits as a blocked one does, so that the
+blocks that wait are the ones you have not finished with. To be done with
+one, end it, by killing its buffer as [End a block](#end-a-block) says;
+there is no state for a block read and kept. What an agent said is the
+agent's to keep: Claude Code reopens a conversation with
+`claude --resume`, which [`portal-rex-start`](#start-a-program) can run in
+a new block.
+
+A report is *seen* once you have used the block's buffer after it arrived:
+once its terminal has been in the selected window of the frame you are
+typing in. A report that arrives while you are using the buffer is seen
+at once; reports that were there when Emacs connected count as new.
+`:seen` is only said: it tells a block that has just finished from one you
+have read, and the [pickers](#in-the-terminal-pickers) and the
+[sidebar](#in-the-sidebar) dim a finished block's mark once it is seen.
+A seen block still waits, is counted and is gone to.
 
 `portal-rex-status-functions` runs whenever a block's status changes,
 with its buffer, the old status and the new one, a report becoming seen
-included. Changes come in the order they happened, and every function
+included, with `:seen` changed and the rest as it was. Changes come in the
+order they happened, and every function
 sees one before any sees the next, even when one of them calls
 `portal-rex-call` and changes arrive while it waits. Its functions run as
 those of [`portal-rex-event-functions`](#receive-events) do, and must not
@@ -613,8 +627,8 @@ A block's own buffer names its program's state in its mode line, after
 the mode name and before `:disconnected`, as a terminal says `:exited`:
 `:working`, `:blocked`, `:done` or `:failed`, the three that wait in the
 `portal-rex-waiting` face, which inherits `warning`. Hovering it shows the
-program's message. A done or failed block shows it until you use the
-buffer. This needs no mode.
+program's message. A done or failed block shows it, seen or not, until its
+program reports again. This needs no mode.
 
 `portal-rex-status-mode`, a global minor mode that is off by default,
 says how many blocks wait for you, in every window's mode line:
@@ -624,8 +638,10 @@ says how many blocks wait for you, in every window's mode line:
 ```
 
 It adds `Rex 2●` to `global-mode-string` while two blocks wait, and
-nothing while none does. The block in the selected window is not counted:
-you are looking at it. The default mode line shows `global-mode-string`,
+nothing while none does. Seen blocks are counted: the count comes down as
+programs report again and blocks end, and the point is to bring it to
+zero. The block in the selected window is not counted: you are looking at
+it. The default mode line shows `global-mode-string`,
 and so do doom-modeline and the tab bar's `tab-bar-format-global`; Portal
 changes none of them. Hovering the count names each waiting block, the
 one that has waited longest first, with its state and message, and
@@ -644,10 +660,11 @@ goes through channels with activity. When no other block waits, it takes
 you back to the buffer and window you were in before the first run, and
 says so; with nothing waiting at all, it says `No agent is waiting`.
 
-A finished block you go to is seen, so it waits no more. One still
-blocked on a question or a permission waits until you answer it, and the
-next run passes over it to the blocks that began to wait after it: it is
-gone to again in the next round, once you are back. A round goes on while
+A block you go to is seen and still waits, until its program reports
+again or you end it: answer it, start its next turn or kill its buffer.
+The next run passes over it to the blocks that began to wait after it, so
+a round goes to each block that waits once; it is gone to again in the
+next round, once you are back. A round goes on while
 the selected window shows the block it went to last; run from anywhere
 else, it begins a new one there.
 
@@ -671,8 +688,8 @@ portal: *rex: portal/claude* is done
 portal: *rex: portal/claude* failed: There's an issue with the selected model
 ```
 
-It says nothing when a block starts working or stops waiting, nor for the
-block in the selected window. It never interrupts the minibuffer: what
+It says nothing when a block starts working or stops waiting, nor when a
+report becomes seen, nor for the block in the selected window. It never interrupts the minibuffer: what
 happens while you type there is said once it closes, if the block still
 waits. A block is said at most once in 5 seconds: a change sooner than
 that is said when they are up, as the block is then. The line is cut to
@@ -685,15 +702,18 @@ echo area quiet; `portal-rex-echo-status` is the function on
 The [terminal pickers](terminals.md#choosing-terminals) show each block's
 status in a column after its name, with its message beside it, and list
 the blocks that wait first, the one that has waited longest at the top.
-With Consult, `w` narrows `consult-buffer` and the pickers to the blocks
+A done or failed block's mark and word are dimmed, in
+`portal-terminal-status-seen`, once it is seen. With Consult, `w` narrows
+`consult-buffer` and the pickers to the blocks
 that wait.
 
 ### In the sidebar
 
 `M-x portal-terminal-sidebar` shows every terminal in a narrow side window,
 each session's blocks under its heading, with the same marks, a second line
-for a block that is blocked or failed, and rows that keep their places
-whatever their status: the [terminal guide](terminals.md#the-sidebar)
+for a block that is blocked or failed, a finished block's mark dimmed once
+it is seen, and rows that keep their places whatever their status: the
+[terminal guide](terminals.md#the-sidebar)
 describes it. A folded session's heading shows the mark of its most urgent
 block.
 

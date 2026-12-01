@@ -3289,7 +3289,7 @@ Each is (BUFFER-NAME OLD-STATE NEW-STATE NEW-MESSAGE), oldest first, from
       ;; The most urgent record's, its text plain.
       (should (equal (portal-rex-tests--status claude)
                      '(:state blocked :kind "question" :message "answer: Clean up? [31m  now"
-                       :app "claude-code" :waiting t)))
+                       :app "claude-code" :waiting t :seen nil)))
       (should (<= before (plist-get (plist-get (portal-terminal-metadata claude) :status) :time)
                   (float-time)))
       (should-not (plist-get (portal-terminal-metadata shell) :status))
@@ -3307,7 +3307,7 @@ Each is (BUFFER-NAME OLD-STATE NEW-STATE NEW-MESSAGE), oldest first, from
       (portal-rex-tests--until
        connection (lambda () (portal-rex-tests--status "*rex: work/later*")))
       (should (equal (portal-rex-tests--status "*rex: work/later*")
-                     '(:state done :kind nil :message nil :app "claude-code" :waiting t)))
+                     '(:state done :kind nil :message nil :app "claude-code" :waiting t :seen nil)))
       (should (equal (portal-rex-tests--asked server connection t)
                      '("session.list_blocks" "com.superlogical.terminal.program_status"))))))
 
@@ -3336,7 +3336,7 @@ Each is (BUFFER-NAME OLD-STATE NEW-STATE NEW-MESSAGE), oldest first, from
       (should (equal (portal-rex-tests--changes connection (funcall report "" :state "working"))
                      `((,name nil working nil))))
       (should (equal (portal-rex-tests--status buffer)
-                     '(:state working :kind nil :message nil :app "claude-code" :waiting nil)))
+                     '(:state working :kind nil :message nil :app "claude-code" :waiting nil :seen nil)))
       ;; The hook's functions see the event too.
       (should (equal (plist-get (car heard) :name) "program_status_changed"))
       (should (equal (portal-rex-tests--changes connection
@@ -3351,7 +3351,7 @@ Each is (BUFFER-NAME OLD-STATE NEW-STATE NEW-MESSAGE), oldest first, from
                      `((,name working blocked "approve Bash: date > now.txt"))))
       (should (equal (portal-rex-tests--status buffer)
                      '(:state blocked :kind "permission" :message "approve Bash: date > now.txt"
-                       :app "claude-code" :waiting t)))
+                       :app "claude-code" :waiting t :seen nil)))
       (should-not (portal-rex-tests--changes connection
                     (portal-rex-tests--clear server "block:fake-1" "b26dx2o1u")))
       (should (equal (portal-rex-tests--changes connection (funcall report "" :state "done"))
@@ -3388,7 +3388,7 @@ Each is (BUFFER-NAME OLD-STATE NEW-STATE NEW-MESSAGE), oldest first, from
       (portal-rex-tests--report server "block:fake-1" "c" :state "blocked" :kind "auth" :msg "sign in")
       (portal-rex-tests--settle connection)
       (should (equal (portal-rex-tests--status buffer)
-                     '(:state blocked :kind "auth" :message "sign in" :app nil :waiting t)))
+                     '(:state blocked :kind "auth" :message "sign in" :app nil :waiting t :seen nil)))
       (portal-rex-tests--clear server "block:fake-1" "c")
       (portal-rex-tests--settle connection)
       (should (equal (plist-get (portal-rex-tests--status buffer) :message) "child failed"))
@@ -3396,7 +3396,7 @@ Each is (BUFFER-NAME OLD-STATE NEW-STATE NEW-MESSAGE), oldest first, from
       (portal-rex-tests--clear server "block:fake-1" "a")
       (portal-rex-tests--settle connection)
       (should (equal (portal-rex-tests--status buffer)
-                     '(:state working :kind nil :message "root" :app nil :waiting nil)))
+                     '(:state working :kind nil :message "root" :app nil :waiting nil :seen nil)))
       ;; Of two as urgent, the root's.
       (portal-rex-tests--report server "block:fake-1" "d" :state "working" :msg "child")
       (portal-rex-tests--settle connection)
@@ -3473,64 +3473,6 @@ Each is (BUFFER-NAME OLD-STATE NEW-STATE NEW-MESSAGE), oldest first, from
       (should (equal (reverse seen)
                      '((first nil blocked) (second nil blocked)
                        (first blocked working) (second blocked working)))))))
-
-(ert-deftest portal-rex-a-finished-block-waits-until-its-buffer-is-used ()
-  ;; Batch Emacs shows no view: the pane in use is played here, and the
-  ;; graphical suites drive `portal-rex--claim-used' from real windows.
-  (portal-rex-tests--with (server)
-    (let* ((connection (portal-rex-tests--connect server))
-           (buffer (portal-rex-block-buffer connection "block:fake-1"))
-           (name (buffer-name buffer))
-           (stamp 0)
-           (report (lambda (&rest record)
-                     (apply #'portal-rex-tests--report server "block:fake-1" ""
-                            :updated_at (format "2026-11-17T20:13:%02d+13:00" (cl-incf stamp))
-                            record)))
-           (state (lambda () (plist-get (portal-rex-tests--status buffer) :state)))
-           in-use)
-      (cl-letf (((symbol-function 'portal-view-buffers) (lambda (&rest _) (list buffer)))
-                ((symbol-function 'portal-rex--in-use-p)
-                 (lambda () (and in-use (eq (current-buffer) buffer))))
-                ((symbol-function 'portal--rex-take) #'ignore))
-        (funcall report :state "working")
-        (portal-rex-tests--settle connection)
-        (should (equal (portal-rex-tests--changes connection (funcall report :state "done"))
-                       `((,name working done nil))))
-        ;; Looking elsewhere sees nothing.
-        (should-not (portal-rex-tests--changes connection (portal-rex--claim-used)))
-        (should (eq (funcall state) 'done))
-        ;; Using the buffer sees it, once.
-        (setq in-use t)
-        (should (equal (portal-rex-tests--changes connection (portal-rex--claim-used))
-                       `((,name done nil nil))))
-        (should-not (portal-rex-tests--changes connection (portal-rex--claim-used)))
-        ;; While it is in use, a finished turn is seen as it arrives.
-        (should (equal (portal-rex-tests--changes connection
-                         (funcall report :state "working")
-                         (funcall report :state "done"))
-                       `((,name nil working nil) (,name working nil nil))))
-        ;; A block that asks waits, seen or not.
-        (should (equal (portal-rex-tests--changes connection
-                         (funcall report :state "blocked" :kind "question" :msg "Clean up?"))
-                       `((,name nil blocked "Clean up?"))))
-        (should (plist-get (plist-get (portal-terminal-metadata buffer) :status) :waiting))
-        ;; A failure while it is not in use waits, as asked again after a
-        ;; loss, until the buffer is used; the same report asked again
-        ;; after that stays seen.
-        (setq in-use nil)
-        (funcall report :state "error" :msg "API error")
-        (dotimes (_ 2)
-          (portal-rex-tests--settle connection)
-          (should (eq (funcall state) 'error))
-          (setf (portal-rex-connection-status-asked connection) nil)
-          (portal-rex--ask-statuses connection "session:fake-1"))
-        (setq in-use t)
-        (portal-rex--claim-used)
-        (setq in-use nil)
-        (should-not (portal-rex-tests--changes connection
-                      (setf (portal-rex-connection-status-asked connection) nil)
-                      (portal-rex--ask-statuses connection "session:fake-1")))
-        (should-not (funcall state))))))
 
 ;;; Saying when a block starts to wait
 
@@ -3871,15 +3813,17 @@ whether a mode is on or not, before `:disconnected'."
             (funcall report "block:1" :state "working")
             (should (equal (portal-rex-tests--count) "Rex 1● "))
             (should (equal (delq nil redraws) '(t)))
-            ;; Used, a finished block is seen, and nothing waits.
+            ;; Used, a finished block is seen and still counted, and no
+            ;; other mode line is redrawn: the count is the same.
             (cl-letf (((symbol-function 'portal-view-buffers) (lambda (&rest _) (list codex)))
                       ((symbol-function 'portal-rex--in-use-p)
                        (lambda () (eq (current-buffer) codex)))
                       ((symbol-function 'portal--rex-take) #'ignore))
               (setq redraws nil)
               (portal-rex--claim-used))
-            (should (equal (portal-rex-tests--count) ""))
-            (should (equal (delq nil redraws) '(t)))
+            (should (plist-get (plist-get (portal-terminal-metadata codex) :status) :seen))
+            (should (equal (portal-rex-tests--count) "Rex 1● "))
+            (should-not (delq nil redraws))
             ;; Off, the mode says nothing, whatever waits, and leaves the
             ;; mode line as it found it.
             (funcall report "block:2" :state "error" :msg "API error")
@@ -3952,15 +3896,137 @@ whether a mode is on or not, before `:disconnected'."
       (should (equal (portal-rex-tests--mark buffer) ":done"))
       (funcall report :state "error" :msg "API error")
       (should (equal (portal-rex-tests--mark buffer) ":failed"))
-      ;; Seen, an unseen failure shows no more.
+      ;; Seen, a failure still shows, as it still waits.
       (cl-letf (((symbol-function 'portal-view-buffers) (lambda (&rest _) (list buffer)))
                 ((symbol-function 'portal-rex--in-use-p)
                  (lambda () (eq (current-buffer) buffer)))
                 ((symbol-function 'portal--rex-take) #'ignore))
         (portal-rex--claim-used))
-      (should (equal (portal-rex-tests--mark buffer) ""))
+      (should (plist-get (plist-get (portal-terminal-metadata buffer) :status) :seen))
+      (should (equal (portal-rex-tests--mark buffer) ":failed"))
+      (should (eq (get-text-property 0 'face (portal-rex-tests--mark buffer)) 'portal-rex-waiting))
       (funcall report :state "idle")
       (should (equal (portal-rex-tests--mark buffer) "")))))
+
+;;; A finished block, seen
+
+;; The blocks a test plays the pane in use for: batch Emacs shows no view.
+(defmacro portal-rex-tests--using (buffers in-use &rest body)
+  "Run BODY with BUFFERS the shown blocks, and the one IN-USE names in use.
+IN-USE is a variable, a buffer or nil, read as `portal-rex--claim-used'
+asks; the graphical suites drive that from real windows."
+  (declare (indent 2))
+  `(cl-letf (((symbol-function 'portal-view-buffers) (lambda (&rest _) ,buffers))
+             ((symbol-function 'portal-rex--in-use-p)
+              (lambda () (eq (current-buffer) ,in-use)))
+             ((symbol-function 'portal--rex-take) #'ignore))
+     ,@body))
+
+(ert-deftest portal-rex-a-finished-block-waits-seen-or-not ()
+  (portal-rex-tests--with (server)
+    (portal-fake-rex-command server :sessions [(:session_id "session:a" :label "work")])
+    (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "claude")
+                              (portal-rex-tests--block "2" "codex"))
+    (let* ((connection (portal-rex-tests--connect server))
+           (claude (portal-rex-block-buffer connection "block:1"))
+           (codex (portal-rex-block-buffer connection "block:2"))
+           (name (buffer-name claude))
+           (stamp 0)
+           (report (lambda (block &rest record)
+                     (apply #'portal-rex-tests--report server block ""
+                            :app "claude-code"
+                            :updated_at (format "2026-11-17T20:13:%02d+13:00" (cl-incf stamp))
+                            record)))
+           (portal-rex-status-announce t)
+           (portal-rex--echo-interval 0)
+           (window-buffer (window-buffer (selected-window)))
+           in-use changes)
+      (portal-rex-tests--settle connection)
+      (unwind-protect
+          (portal-rex-tests--using (list claude codex) in-use
+            (portal-rex-tests--status-mode
+              (add-hook 'portal-rex-status-functions
+                        (lambda (buffer old new)
+                          (push (list (buffer-name buffer) (copy-sequence old) (copy-sequence new))
+                                changes)))
+              (add-hook 'portal-rex-status-functions #'portal-rex-echo-status)
+              (funcall report "block:1" :state "working")
+              (funcall report "block:2" :state "blocked" :kind "question" :msg "Clean up?")
+              (portal-rex-tests--settle connection)
+              ;; Finished, not seen: it waits, and is said once.
+              (should (equal (portal-rex-tests--echoed connection
+                               (funcall report "block:1" :state "done" :msg "All tests pass"))
+                             (list (concat "portal: " name " is done: All tests pass"))))
+              (let ((done '(:state done :kind nil :message "All tests pass"
+                            :app "claude-code" :waiting t)))
+                (should (equal (portal-rex-tests--status claude) (append done '(:seen nil))))
+                (should (equal (portal-rex-waiting-buffers) (list codex claude)))
+                (should (equal (portal-rex-tests--count) "Rex 2● "))
+                ;; Looking elsewhere sees nothing.
+                (setq changes nil)
+                (portal-rex--claim-used)
+                (should-not changes)
+                ;; Using its buffer sees it, once: the hook runs with
+                ;; `:seen' changed and the rest as it was, and nothing is
+                ;; said again.
+                (setq in-use claude)
+                (should (equal (portal-rex-tests--echoed connection (portal-rex--claim-used))
+                               nil))
+                (pcase-let ((`((,buffer ,old ,new)) changes))
+                  (should (equal buffer name))
+                  (should (equal (plist-put (copy-sequence old) :seen t) new))
+                  (should-not (plist-get old :seen))
+                  (should (plist-get new :seen)))
+                (setq changes nil)
+                (portal-rex--claim-used)
+                (should-not changes)
+                ;; Seen, it is what it was: done, waiting and counted.
+                (setq in-use nil)
+                (should (equal (portal-rex-tests--status claude) (append done '(:seen t))))
+                (should (equal (portal-rex-waiting-buffers) (list codex claude)))
+                (should (equal (portal-rex-tests--count) "Rex 2● "))
+                ;; The same report, asked again after a loss, stays seen.
+                (setf (portal-rex-connection-status-asked connection) nil)
+                (portal-rex--ask-statuses connection "session:a")
+                (portal-rex-tests--settle connection)
+                (should (equal (portal-rex-tests--status claude) (append done '(:seen t)))))
+              ;; Its program reports again: gone from all three.
+              (setq changes nil)
+              (funcall report "block:1" :state "working" :msg "Reading slides.ts")
+              (portal-rex-tests--settle connection)
+              (should (equal (portal-rex-tests--status claude)
+                             '(:state working :kind nil :message "Reading slides.ts"
+                               :app "claude-code" :waiting nil :seen nil)))
+              (should (equal (mapcar (lambda (change) (plist-get (nth 2 change) :state)) changes)
+                             '(working)))
+              (should (equal (portal-rex-waiting-buffers) (list codex)))
+              (should (equal (portal-rex-tests--count) "Rex 1● "))
+              ;; A report that arrives while the buffer is in use is seen
+              ;; at once, and waits all the same.
+              (setq in-use claude)
+              (funcall report "block:1" :state "error" :msg "API error")
+              (portal-rex-tests--settle connection)
+              (should (equal (portal-rex-tests--status claude)
+                             '(:state error :kind nil :message "API error"
+                               :app "claude-code" :waiting t :seen t)))
+              (setq in-use nil)
+              (should (equal (portal-rex-waiting-buffers) (list codex claude)))
+              (should (equal (portal-rex-tests--count) "Rex 2● "))
+              ;; A blocked block is seen as well, and waits until answered.
+              (setq in-use codex)
+              (portal-rex--claim-used)
+              (setq in-use nil)
+              (should (equal (portal-rex-tests--status codex)
+                             '(:state blocked :kind "question" :message "Clean up?"
+                               :app "claude-code" :waiting t :seen t)))
+              ;; The block ends: gone from all three.
+              (setq redraws nil)
+              (portal-rex--kill-buffer connection "block:1")
+              (should-not (buffer-live-p claude))
+              (should (equal (delq nil redraws) '(t)))
+              (should (equal (portal-rex-waiting-buffers) (list codex)))
+              (should (equal (portal-rex-tests--count) "Rex 1● "))))
+        (set-window-buffer (selected-window) window-buffer)))))
 
 ;;; Going to the next block that waits
 
@@ -4028,23 +4094,33 @@ that had the keyboard are in `focused', newest first."
     (should (equal (funcall run) ""))
     (should (eq (window-buffer (selected-window)) claude))
     (should (equal focused (list claude)))
-    ;; Gone to, it is seen.
-    (should-not (plist-get (portal-terminal-metadata claude) :status))
-    ;; Then the next.
+    ;; Gone to, it is seen, and still waits until its program reports
+    ;; again or it ends.
+    (should (equal (portal-rex-tests--status claude)
+                   '(:state done :kind nil :message nil :app nil :waiting t :seen t)))
+    ;; Then the next: the one gone to is passed over.
     (should (equal (funcall run) ""))
     (should (eq (window-buffer (selected-window)) codex))
     (should (equal focused (list codex claude)))
-    (should-not (portal-rex-waiting-buffers))
-    ;; Then back where it began.
-    (should (equal (funcall run) "No other agent is waiting; back to *origin*"))
+    (should (equal (portal-rex-waiting-buffers) (list claude)))
+    ;; Then back where it began: both wait still, gone to in this round.
+    (should (equal (funcall run) "The 2 agents still waiting were gone to already; back to *origin*"))
     (should (eq (window-buffer (selected-window)) (get-buffer "*origin*")))
     (should (equal focused (list codex claude)))
     (should-not portal-rex--next-waiting)
-    ;; With nothing waiting, it stays.
+    (should (equal (portal-rex-waiting-buffers) (list claude codex)))
+    ;; The next round goes to them again.
+    (should (equal (funcall run) ""))
+    (should (eq (window-buffer (selected-window)) claude))
+    ;; Each reports again, and nothing waits: back, and then it stays.
+    (funcall report "block:1" :state "working")
+    (funcall report "block:2" :state "idle")
+    (should (equal (funcall run) "No other agent is waiting; back to *origin*"))
+    (should (eq (window-buffer (selected-window)) (get-buffer "*origin*")))
     (should (equal (funcall run) "No agent is waiting"))
     (should (eq (window-buffer (selected-window)) (get-buffer "*origin*")))))
 
-(ert-deftest portal-rex-next-waiting-passes-a-block-still-blocked ()
+(ert-deftest portal-rex-next-waiting-passes-a-block-gone-to ()
   (portal-rex-tests--going (connection claude codex shell report run)
     (funcall report "block:1" :state "blocked" :kind "question" :msg "Clean up?")
     (funcall report "block:2" :state "done")
@@ -4058,10 +4134,11 @@ that had the keyboard are in `focused', newest first."
     (funcall report "block:3" :state "error" :msg "API error")
     (should (equal (funcall run) ""))
     (should (eq (window-buffer (selected-window)) shell))
-    ;; Only the unanswered block waits: it was gone to, so this is the end.
-    (should (equal (portal-rex-waiting-buffers) (list claude)))
+    ;; The blocks gone to wait still, the finished one seen: this is the end.
+    (should (equal (portal-rex-waiting-buffers) (list claude codex)))
+    (funcall report "block:2" :state "working")
     (should (equal (funcall run)
-                   "The one agent still waiting was gone to already; back to *origin*"))
+                   "The 2 agents still waiting were gone to already; back to *origin*"))
     (should (eq (window-buffer (selected-window)) (get-buffer "*origin*")))
     ;; The next round starts over, with it.
     (should (equal (funcall run) ""))
@@ -4082,9 +4159,11 @@ that had the keyboard are in `focused', newest first."
       (should (equal (funcall run) ""))
       (should (eq (window-buffer other) codex))
       (should (equal (funcall run)
-                     "The one agent still waiting was gone to already; back to *origin*"))
+                     "The 2 agents still waiting were gone to already; back to *origin*"))
       (should (eq (selected-window) first))
       (should (eq (window-buffer first) (get-buffer "*origin*")))
+      ;; The finished one's program starts again: it waits no more.
+      (funcall report "block:1" :state "working")
       ;; Run from elsewhere than the block gone to last, it starts a new
       ;; round, which returns there.
       (should (equal (funcall run) ""))

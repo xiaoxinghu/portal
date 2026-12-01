@@ -285,9 +285,6 @@ A block's label, or the buffer's name without its asterisks."
         label
       (replace-regexp-in-string "\\`\\*\\|\\*\\(<[0-9]+>\\)?\\'" "\\1" (buffer-name buffer)))))
 
-(defun portal-terminal-sidebar--face (status)
-  "Return the face of STATUS's state."
-  (intern (format "portal-terminal-status-%s" (plist-get status :state))))
 
 (defun portal-terminal-sidebar--mark (status)
   "Return STATUS's mark in its face, padded to the width of every mark.
@@ -295,7 +292,7 @@ Without a status or a mark for it, spaces."
   (let* ((width (apply #'max 1 (mapcar (lambda (entry) (string-width (cdr entry)))
                                        portal-terminal-status-marks)))
          (mark (and status (alist-get (plist-get status :state) portal-terminal-status-marks))))
-    (concat (and mark (propertize mark 'face (portal-terminal-sidebar--face status)))
+    (concat (and mark (propertize mark 'face (portal-terminal--status-face status)))
             (make-string (- width (if mark (string-width mark) 0)) ?\s))))
 
 (defun portal-terminal-sidebar--urgent (buffers)
@@ -383,7 +380,7 @@ saying what its program said."
                                  (make-string (string-width prefix) ?\s)
                                  (or (plist-get status :message)
                                      (portal-terminal--status-word status))
-                                 (portal-terminal-sidebar--face status) nil width)))))
+                                 (portal-terminal--status-face status) nil width)))))
     (portal-terminal-sidebar--insert
      lines t
      'portal-terminal-sidebar-item buffer
