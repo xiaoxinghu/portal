@@ -19,7 +19,10 @@
      core's rules for it say (native/Core/fed.h).
    - Pages (web.c), WPE WebKit's, in portal-web.so, which this module opens
      at the first web view and links nothing of: portal.h's web primitives,
-     and parsing a URL as WebKit spells it here, which needs no WebKit.
+     what a toolkit would draw for a page, which Emacs asks
+     (portal_web_answer), the clipboard, which is Emacs's
+     (portal_web_clipboard), and parsing a URL as WebKit spells it here,
+     which needs no WebKit.
    - A test pattern (pattern.c), the content of a view made with the option
      :test-pattern, of either kind, which the checks of the view machinery
      use.

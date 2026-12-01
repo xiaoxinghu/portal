@@ -351,6 +351,39 @@ scripts, styles and images. JavaScript is enabled by default.
   `(portal--inspect (portal-view-target))`, or the page itself with
   [Web Inspector](#web-inspector).
 
+## What a page asks on Linux
+
+WPE WebKit, which draws pages on Linux, draws no dialog, menu or file
+chooser of its own, so Emacs asks in the minibuffer what a page asks:
+
+- `alert` says who speaks and waits for `RET`; `confirm` and the question
+  before leaving a page with a `beforeunload` handler are `y` or `n`;
+  `prompt` reads a string, starting with the page's default.
+- A `<select>`'s options are a completion, in the page's order, each
+  option of a group after the group's label, the selected one the default;
+  disabled options are left out.
+- A right click's context menu is a completion of what it offers: Back,
+  Reload, Copy, Paste, Copy Link and the like. Opening a link or image in a
+  new window, downloading and inspecting are left out until Linux's pages
+  can do them.
+- A file chooser reads file names, one after another when the page takes
+  several, until `RET` with a directory, such as the minibuffer's starting
+  one.
+- A page that asks for the camera or microphone asks as on macOS, with the
+  same rules, in a `y` or `n` question.
+
+A question waits until its page is shown in a pane and no other minibuffer
+is active, and questions are asked one at a time, oldest first; the page
+waits for its answer. Emacs has the keyboard while it asks, and a page that
+had it gets it back. `C-g` answers as the page's own dismissal does: Cancel,
+no choice, no file. Closing the view answers its questions dismissed.
+
+The clipboard is Emacs's: what a page copies goes in the kill ring, and a
+page pastes what Emacs or another program last put on the clipboard. A
+page's own CSS cursor image shows over it. A dead key reaches a page as in
+a browser, `Dead` and then the character it makes, though nothing shows in
+the page until the character comes.
+
 ## Windows pages open
 
 A link to `target=_blank`, `window.open` and sign-in popups open a new web
@@ -483,5 +516,6 @@ Privacy & Security, Camera or Microphone, then restart Emacs. Refused
 there, the page gets an error. As in browsers, only secure pages can ask:
 HTTPS, and `http://localhost` or `127.0.0.1`.
 
-On Linux a page's request for the camera or microphone is refused: Portal
-does not ask it there yet.
+On Linux Emacs asks in the minibuffer, by the same rules
+([what a page asks on Linux](#what-a-page-asks-on-linux)); Linux asks
+nothing of its own.
