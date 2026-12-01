@@ -1086,27 +1086,34 @@ TEXTS a vector of what was written or chosen besides, or nil."
       ("media" (portal-web--allow-media message))
       (_ '(-1)))))
 
-(defun portal-web--label (item &optional group)
-  "ITEM's label as the minibuffer shows it, after GROUP's, without mnemonics."
-  (let ((label (replace-regexp-in-string
-                "_\\(_\\)?" (lambda (_match) (if (match-beginning 1) "_" ""))
-                (plist-get item :label) t t)))
+(defun portal-web--label (item &optional group mnemonics)
+  "ITEM's label as the minibuffer shows it, after GROUP's.
+With MNEMONICS, the label is a menu's, whose underscores mark GTK's
+mnemonics, as in _Back: they go, and a doubled one is one underscore."
+  (let ((label (plist-get item :label)))
+    (when mnemonics
+      (setq label (replace-regexp-in-string
+                   "_\\(_\\)?" (lambda (_match) (if (match-beginning 1) "_" ""))
+                   label t t)))
     (if group (format "%s: %s" group label) label)))
 
 (defun portal-web--choose (prompt items &optional option)
   "Choose one of ITEMS with PROMPT, in their order; return its index, or -1.
-ITEMS are plists of :label and :enabled, and for a <select>'s OPTION
-also :group, :grouped and :selected: a group's label names its options,
-and the selected one is the default.  A checked item says so."
+ITEMS are plists of :label and :enabled: a context menu's, whose labels
+have mnemonics, or a <select>'s for OPTION, also with :group, :grouped
+and :selected, where a group's label names its options and the selected
+one is the default.  A checked item says so, and a label that another
+has already is followed by its index, as often as it takes."
   (let ((choices nil) (group nil) (default nil) (index 0))
     (seq-doseq (item items)
       (if (eq (plist-get item :group) t)
           (setq group (portal-web--label item))
         (unless (eq (plist-get item :grouped) t) (setq group nil))
         (when (eq (plist-get item :enabled) t)
-          (let* ((label (portal-web--label item group))
-                 (label (if (assoc label choices) (format "%s <%d>" label (1+ index)) label))
-                 (label (if (eq (plist-get item :checked) t) (concat label " ✓") label)))
+          (let ((label (portal-web--label item group (not option))))
+            (when (eq (plist-get item :checked) t) (setq label (concat label " ✓")))
+            (while (assoc label choices)
+              (setq label (format "%s <%d>" label (1+ index))))
             (push (cons label index) choices)
             (when (and option (eq (plist-get item :selected) t)) (setq default label)))))
       (setq index (1+ index)))

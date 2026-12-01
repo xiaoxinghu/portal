@@ -1628,7 +1628,11 @@ pushed onto `asked', which BODY binds."
                "{\"label\":\"Later\",\"enabled\":true,\"group\":true,\"grouped\":false,\"selected\":false},"
                "{\"label\":\"Two\",\"enabled\":true,\"group\":false,\"grouped\":true,\"selected\":true},"
                "{\"label\":\"Three\",\"enabled\":false,\"group\":false,\"grouped\":true,\"selected\":false},"
-               "{\"label\":\"One\",\"enabled\":true,\"group\":false,\"grouped\":false,\"selected\":false}]}")
+               "{\"label\":\"One\",\"enabled\":true,\"group\":false,\"grouped\":false,\"selected\":false},"
+               ;; A label like the one made for a duplicate, and an underscore,
+               ;; which only a context menu's labels use for mnemonics.
+               "{\"label\":\"One <5>\",\"enabled\":true,\"group\":false,\"grouped\":false,\"selected\":false},"
+               "{\"label\":\"production_db\",\"enabled\":true,\"group\":false,\"grouped\":false,\"selected\":false}]}")
        ;; A context menu: mnemonics are gone, a checked item says so.
        (concat "{\"type\":\"question\",\"question\":2,\"kind\":\"menu\",\"items\":["
                "{\"label\":\"_Back\",\"enabled\":false},{\"label\":\"Copy __Link\",\"enabled\":true},"
@@ -1650,7 +1654,8 @@ pushed onto `asked', which BODY binds."
                        (,target 4 0 ["/tmp/a" "/tmp/b"]) (,target 5 -1 nil)
                        (,target 6 0 nil) (,target 7 -1 nil))))
       (should (equal (reverse asked)
-                     '(("One" "Later: Two" "One <5>") "Choose (default Later: Two): "
+                     '(("One" "Later: Two" "One <5>" "One <5> <6>" "production_db")
+                       "Choose (default Later: Two): "
                        ("Copy _Link" "Show Controls ✓") "Page: "
                        "Choose a file (several may be): " "Add a file (1 chosen; RET ends): "
                        "Add a file (2 chosen; RET ends): " "Add a file (2 chosen; RET ends): "
