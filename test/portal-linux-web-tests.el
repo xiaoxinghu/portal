@@ -974,6 +974,47 @@ else navigator.mediaDevices.getUserMedia({audio: true})
       (should (string-match-p "not a hosted app"
                               (cadr (should-error (portal--web-send target "{}"))))))))
 
+;;; Hosted apps on the app host
+
+(ert-deftest portal-linux-gui-web-hosted-apps-run-on-the-app-host ()
+  :tags '(:gui)
+  "A Markdown preview and a drawing run on the app host the build made,
+the drawing saved over the bridge."
+  (skip-unless (file-executable-p (portal-server-program-file)))
+  (require 'portal-excalidraw)
+  (portal-linux-web--with
+    (let ((readme (expand-file-name "README.md" portal-linux-web--directory))
+          (file (expand-file-name "drawing.excalidraw" portal-linux-web--directory))
+          (display-buffer-alist nil)
+          document)
+      (unwind-protect
+          (progn
+            (with-temp-file readme (insert "# Read me\n\nA preview.\n"))
+            (portal-render-markdown readme)
+            (let ((target (portal-view-target)))
+              (portal-linux-gui--wait
+               (lambda () (equal (portal-linux-gui--get :title target) "README.md")))
+              (should (string-prefix-p (portal-server-url) (portal-linux-gui--get :url target))))
+            (delete-other-windows)
+            (find-file file)
+            (setq document (current-buffer))
+            (should (eq major-mode 'portal-excalidraw-mode))
+            (portal-linux-gui--wait (lambda () (buffer-local-value 'portal-excalidraw--ready document)))
+            (portal-excalidraw-save)
+            (should (file-exists-p file))
+            (should-not (buffer-modified-p))
+            (should (equal (plist-get (json-parse-string
+                                       (with-temp-buffer (insert-file-contents file) (buffer-string))
+                                       :object-type 'plist)
+                                      :type)
+                           "excalidraw")))
+        (when (buffer-live-p document)
+          (with-current-buffer document
+            (portal-excalidraw--close)
+            (set-buffer-modified-p nil)
+            (kill-buffer document)))
+        (portal-stop-server)))))
+
 ;;; Memory frames
 
 (ert-deftest portal-linux-web-memory-page-draws-in-memory ()

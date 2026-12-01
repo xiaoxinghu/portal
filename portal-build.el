@@ -1,7 +1,7 @@
 ;;; portal-build.el --- Build and check Portal's native installation -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
-;; Portal's native module, and on macOS its app host, are built from this
+;; Portal's native module, and its app host where it has web views, are built from this
 ;; package's sources by build.sh, which `portal-build' runs in the background.  Before Portal
 ;; loads its module, `portal-build-ensure' checks that the build is complete
 ;; and comes from the current sources.  When it is not, a runtime that
@@ -80,8 +80,9 @@ nil uses Portal's pinned Bun, the one tools/bun.manifest names, cached in
 `portal-build-tools-directory': the host contains the Bun that compiled
 it, and a bun on `exec-path' is not used.  A Bun named here that is
 missing or incompatible fails the build rather than being replaced.
-Only macOS builds the host: a Linux build, which has no hosted apps yet,
-needs no Bun."
+The host serves web views' hosted apps: a Linux build without web views,
+where WPE WebKit's development files are not installed, builds no host
+and needs no Bun."
   :type '(choice (const :tag "Find or download" nil) file))
 
 (defcustom portal-build-download-bun t
@@ -114,19 +115,33 @@ Keep this list the same as build.sh's.")
       "ghostty-linux/lib/libghostty.so"
       "ghostty-linux/share/ghostty/shell-integration"
       "ghostty-linux/share/terminfo/x/xterm-ghostty"))
-  "Files of a complete build, relative to the build directory.
+  "Files of every complete build, relative to the build directory.
 macOS builds a bundle that holds the module and Ghostty's resources, and
 the app host; Linux builds the module and keeps Ghostty's library and
-resources in ghostty-linux beside it, and no host, having no hosted apps.
-A Linux build also makes portal-web.so, its web views, where WPE WebKit's
-development files are: they are optional, and not among these.")
-
-(defconst portal-build--host
-  (and (member "portal-host" portal-build--artifacts) "portal-host")
-  "The app host in the build directory, or nil where the build makes none.")
+resources in ghostty-linux beside it.  A Linux build also makes
+portal-web.so, its web views, and the app host, which serves their hosted
+apps, where WPE WebKit's development files are: they are optional, and
+not among these (`portal-build--files').")
 
 (defconst portal-build--web "portal-web.so"
   "Linux's web views, beside the module, which opens them at the first.")
+
+(defun portal-build--host ()
+  "Return the app host's file in the build directory, or nil where it makes none.
+The host serves web views' hosted apps, so a build makes one where it
+makes web views: on macOS, and on Linux where it made portal-web.so."
+  (when (or (member "portal-host" portal-build--artifacts)
+            (and (eq system-type 'gnu/linux)
+                 (file-exists-p (portal-build-file portal-build--web))))
+    "portal-host"))
+
+(defun portal-build--files ()
+  "Return the files of this complete build, relative to the build directory.
+They are `portal-build--artifacts', and the app host where it makes one."
+  (let ((host (portal-build--host)))
+    (if (and host (not (member host portal-build--artifacts)))
+        (append portal-build--artifacts (list host))
+      portal-build--artifacts)))
 
 (defconst portal-build--wpe
   "pkg-config's wpe-webkit-2.0 and wpe-platform-2.0, such as Arch's wpewebkit"
@@ -310,7 +325,7 @@ The values are those of `portal-build-problem'."
          (recorded (plist-get record :identity)))
     (cond ((not (and recorded
                      (cl-every (lambda (file) (file-exists-p (portal-build-file file)))
-                               portal-build--artifacts)))
+                               (portal-build--files))))
            'missing)
           ((if current
                (not (equal current recorded))
@@ -351,7 +366,7 @@ version of Portal is stale."
 (defun portal-build--describe (problem)
   "Return a sentence about PROBLEM, a value of `portal-build-problem'."
   (pcase problem
-    ('missing (if portal-build--host
+    ('missing (if (portal-build--host)
                   "Portal's native module and app host are not built"
                 "Portal's native module is not built"))
     ('stale "Portal's native part is older than its sources")
@@ -442,11 +457,13 @@ with the development files of GTK 3 and Wayland")))
 
 ;;;###autoload
 (defun portal-build ()
-  "Build Portal's native module, and on macOS its app host, in the background.
+  "Build Portal's native module, and its app host, in the background.
 The build shows its progress in *portal-build*, uses this Emacs and its
 module header, and finds tools on `exec-path', then where Homebrew and
-MacPorts install them.  The first build downloads dependencies, and on
-macOS Portal's pinned Bun, unless `portal-build-bun' names another.  The
+MacPorts install them.  The first build downloads dependencies, and where
+it builds the app host, Portal's pinned Bun, unless `portal-build-bun'
+names another: on macOS, and on Linux with WPE WebKit's development
+files.  The
 build keeps only what Portal runs and deletes
 its intermediate files, so the next build starts afresh.  A finished
 build's log is also kept in portal-build.log in the build directory.
@@ -647,7 +664,7 @@ changed since the build started: the outputs may contain either version."
 
 (defun portal-build--check-artifacts ()
   "Signal an error naming the first file of a complete build that is missing."
-  (dolist (file portal-build--artifacts)
+  (dolist (file (portal-build--files))
     (unless (file-exists-p (portal-build-file file))
       (error "Portal's build lacks %s" (portal-build-file file)))))
 
@@ -661,8 +678,8 @@ Only a disposable batch Emacs may: the module stays loaded."
   ;; the resources beside it.
   (when (fboundp 'portal--terminal-engine)
     (portal--terminal-engine))
-  (when portal-build--host
-    (portal-build--probe-host (portal-build-file portal-build--host))))
+  (when-let* ((host (portal-build--host)))
+    (portal-build--probe-host (portal-build-file host))))
 
 (defun portal-build--finish-batch ()
   "Check a finished build and record its identity, in a disposable batch Emacs.

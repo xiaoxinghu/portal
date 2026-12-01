@@ -96,10 +96,11 @@ The ready hook runs after the server has bound its HTTP listener."
   (interactive)
   (unless (and portal--server-process (process-live-p portal--server-process))
     (unless portal-server-program
-      ;; Linux has no hosted apps yet, so its build makes no host to offer.
-      (unless portal-build--host
-        (user-error "Portal has no hosted apps on %s yet, so it has no app host"
-                    (if (eq system-type 'gnu/linux) "Linux" system-type)))
+      ;; A Linux build without web views makes no host to offer.
+      (unless (portal-build--host)
+        (user-error "This build of Portal has no web views, so it has no app host: \
+for them, install WPE WebKit's development files, %s, and build again"
+                    portal-build--wpe))
       ;; Portal's own host is usable only as part of a complete, current
       ;; build, or of the runtime that serves in its place.
       (portal-build-ensure))

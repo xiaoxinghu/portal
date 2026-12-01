@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.29)
 
-# CMake orchestrates the native module, the Mac's Bun host and integration tests.
+# CMake orchestrates the native module, the Bun app host and integration tests.
 project(portal LANGUAGES C)
 
 if(NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -17,8 +17,19 @@ include(CTest)
 # emacs-module.h for the rest of the build.
 add_subdirectory(native/Core)
 
-# The app host's sources: the Mac compiles them into the host, and the host's
-# tests read them.
+# Web views on Linux are WPE WebKit's, built where its development files are
+# (below). The app host serves their hosted apps, so it is built where web
+# views are: on the Mac, and on Linux with WPE WebKit.
+if(APPLE)
+    set(portal_host ON)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(portal_wpe QUIET IMPORTED_TARGET wpe-webkit-2.0 wpe-platform-2.0)
+    set(portal_host ${portal_wpe_FOUND})
+endif()
+
+# The app host's sources: the build compiles them into the host, and the
+# host's tests read them.
 set(host_sources host/server.ts host/app.ts host/hello.html host/dialogs.html host/about.ts
     host/about.html host/sign-in.ts
     host/markdown.ts host/markdown.css
@@ -32,7 +43,7 @@ if(DEFINED CACHE{BUN} AND BUN AND NOT EXISTS "${BUN}")
     message(STATUS "Recorded Bun ${BUN} no longer exists; choosing again")
     unset(BUN CACHE)
 endif()
-if(APPLE)
+if(portal_host)
     # The Bun that compiles the host is the one it ships: BUN, or Portal's
     # pinned Bun, never a bun found on PATH. build.sh passes the one
     # tools/resolve-bun.sh chose; plain cmake asks it here.
@@ -43,8 +54,9 @@ if(APPLE)
         set(BUN "${resolved_bun}" CACHE FILEPATH "The Bun that compiles Portal's app host")
     endif()
 else()
-    # Linux has no hosted apps yet, so it builds no host and needs no Bun. The
-    # host's tests run with BUN or a bun on PATH, and are skipped without one.
+    # Linux without web views has no hosted apps, so it builds no host and
+    # needs no Bun. The host's tests run with BUN or a bun on PATH, and are
+    # skipped without one.
     if(DEFINED ENV{BUN} AND NOT DEFINED CACHE{BUN})
         set(BUN "$ENV{BUN}" CACHE FILEPATH "The Bun that runs the app host's tests")
     endif()
@@ -58,7 +70,7 @@ else()
         "if (typeof Bun.markdown?.html !== 'function') process.exit(1)"
         RESULT_VARIABLE bun_markdown_status)
     if(NOT bun_markdown_status EQUAL 0)
-        if(APPLE)
+        if(portal_host)
             message(FATAL_ERROR "Bun must support Bun.markdown.html (tested with Bun 1.3.14)")
         endif()
         set(host_bun_missing "${BUN} lacks Bun.markdown.html (tested with Bun 1.3.14)")
@@ -67,7 +79,7 @@ endif()
 if(host_bun_missing)
     message(STATUS "The app host's tests are skipped: ${host_bun_missing}")
 endif()
-if(APPLE)
+if(portal_host)
     # The executable includes Bun and all UI assets; Bun is only a build dependency.
     # Publish atomically so a running host can survive a rebuild.
     add_custom_command(
@@ -92,8 +104,8 @@ if(APPLE)
         VERBATIM)
     add_custom_target(portal-ui-host ALL DEPENDS "${CMAKE_BINARY_DIR}/portal-host")
 elseif(BUILD_TESTING AND NOT host_bun_missing)
-    # The host's tests read its packages and generated assets, which the Mac
-    # makes on the way to the host.
+    # The host's tests read its packages and generated assets, which a build
+    # with web views makes on the way to the host.
     add_custom_command(
         OUTPUT "${CMAKE_BINARY_DIR}/host-assets.stamp"
         COMMAND "${BUN}" install --cwd "${CMAKE_SOURCE_DIR}/host" --frozen-lockfile
@@ -183,16 +195,16 @@ if(BUILD_TESTING)
             -l "${CMAKE_SOURCE_DIR}/test/portal-gui-ert-tests.el"
             ${ert_batch})
     set_tests_properties(gui-verdict PROPERTIES TIMEOUT 30)
-    # What the app host serves, tested in Bun beside its sources; on the Mac,
-    # the compiled host too.
+    # What the app host serves, tested in Bun beside its sources; where the
+    # build compiles the host, the compiled host too.
     portal_bun_test(app-host
         COMMAND "${CMAKE_COMMAND}" -E env "PORTAL_BUILD=${CMAKE_BINARY_DIR}"
             "${BUN}" test
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/host")
     set_tests_properties(app-host PROPERTIES TIMEOUT 30)
-    if(APPLE)
+    if(portal_host)
         # How Emacs starts, handshakes with and restarts the compiled host,
-        # which Linux does not build.
+        # which a Linux build without web views does not make.
         add_test(NAME app-host-seam
             COMMAND "${CMAKE_COMMAND}" -E env
                 "PORTAL_TEST_HOST=${CMAKE_BINARY_DIR}/portal-host"
@@ -530,7 +542,6 @@ pkg-config's egl, such as libglvnd's")
     # first web view (native/Linux/web.h), so that portal.so loads where WPE
     # WebKit is not installed. It is built where WPE WebKit's development
     # files are; a build without them has no web views, and says so.
-    pkg_check_modules(portal_wpe QUIET IMPORTED_TARGET wpe-webkit-2.0 wpe-platform-2.0)
     set(portal_outputs "${CMAKE_BINARY_DIR}/portal.so")
     if(portal_wpe_FOUND)
         message(STATUS "Web views: WPE WebKit ${portal_wpe_wpe-webkit-2.0_VERSION}")
