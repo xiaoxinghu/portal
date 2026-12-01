@@ -315,8 +315,7 @@ in the icon's place and its name, dimmed, at the right: at the end of the row,
 or before the mark once the row has one. On a row too narrow for both, the
 name is left out. After changing fonts, `g` draws the sidebar afresh.
 
-Rows never move with their status: `*Rex agents*`
-([In a list](rex.md#in-a-list)) is the list sorted by urgency. A session's
+Rows never move with their status. A session's
 heading is bold, an empty session's dimmed, and Portal's own terminals have
 the face `portal-terminal-sidebar-terminal`. With a second Rex server
 connected, each server's socket heads its sessions. Quick terminals are left

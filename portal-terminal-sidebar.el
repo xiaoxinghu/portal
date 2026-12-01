@@ -5,9 +5,9 @@
 ;; window: every terminal, the blocks of each Rex session under the
 ;; session's heading, then Portal's own terminals, each row with its
 ;; program's icon and the mark of what the program is doing.  It is a
-;; roster: a row keeps its place whatever its status, where `*Rex agents*'
-;; sorts by urgency.  It is drawn from what Emacs holds, asking the server
-;; nothing, and drawn afresh as that changes while a window shows it.
+;; roster: a row keeps its place whatever its status.  It is drawn from
+;; what Emacs holds, asking the server nothing, and drawn afresh as that
+;; changes while a window shows it.
 
 (require 'cl-lib)
 (require 'seq)
