@@ -1081,6 +1081,7 @@ const say = (answer) => state.answers.push(answer);
 choice.addEventListener('change', () => say('select:' + choice.value));
 files.addEventListener('change', () => say('files:' + [...files.files].map(f => f.name).join(',')));
 files.addEventListener('cancel', () => say('files:cancelled'));
+addEventListener('mousedown', () => { state.clicks = (state.clicks || 0) + 1; });
 addEventListener('keydown', async (event) => {
   state.keys.push(event.key + ' ' + event.code);
   state.keys = state.keys.slice(-20);
@@ -1157,29 +1158,33 @@ quits for `quit'.  Returns the question's message."
 
 (ert-deftest portal-linux-gui-web-page-asks-its-dialogs-in-the-minibuffer ()
   :tags '(:gui)
+  (let ((step "opening the page"))
+   (ert-info ((lambda () (format "At: %s" step)))
   (portal-linux-web--with
-    (let ((target (portal-linux-web--open-asking))
-          (portal-linux-web--asked nil))
-      ;; An alert waits for RET, and says who speaks.
+    (let* ((target (portal-linux-web--open-asking))
+           (box (portal-linux-gui--box (selected-window)))
+           (scale (portal-linux-gui--scale))
+           (portal-linux-web--asked nil))
+      (setq step "An alert waits for RET, and says who speaks.")
       (portal-linux-gui--type "a")
       (should (equal (plist-get (portal-linux-web--answer target ?\r) :kind) "alert"))
       (should (equal (car portal-linux-web--asked) "This page says: Hello,\nthere (RET) "))
       (portal-linux-web--wait-for target :answers (lambda (answers) (member "alert" answers)))
-      ;; Confirm is y or n, and quitting is Cancel.
+      (setq step "Confirm is y or n, and quitting is Cancel.")
       (portal-linux-gui--type "c")
       (portal-linux-web--answer target t)
       (portal-linux-web--wait-for target :answers (lambda (a) (member "confirm:true" a)))
       (portal-linux-gui--type "c")
       (portal-linux-web--answer target 'quit)
       (portal-linux-web--wait-for target :answers (lambda (a) (member "confirm:false" a)))
-      ;; A prompt's text, or null when quit.
+      (setq step "A prompt's text, or null when quit.")
       (portal-linux-gui--type "p")
       (should (equal (plist-get (portal-linux-web--answer target "Grace") :text) "Ada"))
       (portal-linux-web--wait-for target :answers (lambda (a) (member "prompt:Grace" a)))
       (portal-linux-gui--type "p")
       (portal-linux-web--answer target 'quit)
       (portal-linux-web--wait-for target :answers (lambda (a) (member "prompt:null" a)))
-      ;; Asked in the minibuffer itself, typed into, its default editable; and
+      (setq step "Asked in the minibuffer itself, typed into, its default editable; and")
       ;; the view gets the keyboard back.
       (portal-linux-gui--type "p")
       (ert-info ("The real prompt")
@@ -1190,13 +1195,14 @@ quits for `quit'.  Returns the question's message."
       (portal-linux-web--wait-for target :answers (lambda (a) (member "prompt:Ada Lovelace" a)))
       (ert-info ("The view's keyboard back")
         (portal-linux-gui--wait (lambda () (portal-linux-gui--get :focused target))))
-      ;; Leaving a page that asks first: staying keeps it, leaving reloads it.
+      (setq step "Leaving a page that asks first: staying keeps it, leaving reloads it.")
       ;; WebKit asks only once the page has been clicked: keys do not count.
       (portal-linux-gui--type "l")
       (portal-linux-web--wait-for target :answers (lambda (a) (member "leaving" a)))
-      (pcase-let ((`(,left ,top . ,_) (portal-linux-gui--box (selected-window)))
-                  (scale (portal-linux-gui--scale)))
-        (portal-linux-gui--point 'move (+ (/ left scale) 600) (+ (/ top scale) 500) 'click))
+      (pcase-let ((`(,left ,top . ,_) box))
+        (portal-linux-gui--point 'move (+ (/ left scale) 300) (+ (/ top scale) 400)
+                                 'move (+ (/ left scale) 600) (+ (/ top scale) 500) 'click))
+      (portal-linux-web--wait-for target :clicks (lambda (clicks) (and clicks (> clicks 0))))
       (portal-web-reload)
       (should (equal (plist-get (portal-linux-web--answer target nil) :kind) "leave"))
       (portal-linux-gui--pause 0.5)
@@ -1204,7 +1210,7 @@ quits for `quit'.  Returns the question's message."
       (portal-web-reload)
       (portal-linux-web--answer target t)
       (portal-linux-web--wait-for target :answers (lambda (a) (null a)))
-      (should-not portal-web--questions))))
+      (should-not portal-web--questions))))))
 
 (ert-deftest portal-linux-gui-web-page-asks-only-once-shown ()
   :tags '(:gui)
