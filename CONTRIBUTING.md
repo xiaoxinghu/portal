@@ -28,7 +28,8 @@ cmake --build --preset dev
 ```
 
 On macOS, CMake locates Emacs, builds the Bun host, and invokes the native Swift package;
-[on Linux](#building-on-linux) it compiles a C module instead, and no host.
+[on Linux](#building-on-linux) it compiles a C module instead, and the host
+only with web views.
 `native/Package.swift` links three targets into one module: `PortalCore`,
 the portable C core, a fed terminal's rules among them; `PortalShared`, the C of `native/Shared`, the message socket; and `Portal`, the Swift backend containing the host, web, terminal and input code. There are no separate feature libraries
 or plugin builds. Ghostty comes through its Swift wrapper, libghostty-spm, which
@@ -135,12 +136,13 @@ with the pin already moved, it checks the patches and resolves again.
 ### Building on Linux
 
 Portal's module builds and loads on Linux, and has views there,
-terminals with a local shell, Rex blocks' screens and pages, but no hosted
-apps yet. `./build.sh` makes `build/portal.so` in place of
+terminals with a local shell, Rex blocks' screens, pages and hosted apps.
+`./build.sh` makes `build/portal.so` in place of
 `build/portal.bundle`, with `build/ghostty-linux` beside it and
-`build/licenses` as on macOS, `build/portal-web.so` where WPE WebKit's
-development files are, and no `build/portal-host`: with no hosted apps,
-Linux has no use for the app host, so it does not build one. CMake compiles the
+`build/licenses` as on macOS, and where WPE WebKit's development files are,
+`build/portal-web.so`, the web views, and `build/portal-host`, the app host
+their hosted apps need, compiled with the pinned Bun as on macOS. Without
+them it makes neither and needs no Bun. CMake compiles the
 module itself: the C bindings and core with the backend in
 [`native/Linux`](native/Linux), for an Emacs built with pgtk, linked against
 GTK 3, `wayland-client` and Ghostty's library, which
@@ -155,9 +157,9 @@ say how a view gets into a frame, how a terminal's frames reach it and
 [`native/Shared`](native/Shared), which holds what a backend needs nothing
 of its platform for: the message sockets. A fed terminal's rules, which
 the fed terminals (a Rex block's screen) of both backends follow, are the
-core's, in `native/Core/fed.c`. Most web primitives beyond loading a
-page, the system-wide keys, the status panel and the launcher fail, saying
-what Linux lacks. A view can also show a test
+core's, in `native/Core/fed.c`. Printing a page, the system-wide keys,
+the status panel and the launcher fail, saying what Linux lacks. A view
+can also show a test
 pattern, made with the option `:test-pattern`, which exists for the checks
 of the machinery. `native/Linux/linux.h` says which file has what, and
 `backend.c`'s first comment what is real and what each missing piece waits
@@ -187,14 +189,16 @@ A build needs:
   `wayland-scanner`, which make the C of the viewporter and linux-dmabuf
   protocols;
 - for web views, and only for them, WPE WebKit's, `wpe-webkit-2.0` and
-  `wpe-platform-2.0`;
+  `wpe-platform-2.0`, and Bun for the app host, which `./build.sh` finds
+  as on macOS: `BUN`, or Portal's pinned Bun, cached or downloaded;
 - for Ghostty's library, Zig at the version `native/ghostty.json` names or a
   later patch release of it, as `zig` on `PATH` or in `ZIG`, ncurses' `tic`
   and Git;
-- no Bun. CMake runs the host's Bun tests, `app-host` and `gui-runner`,
-  with `BUN` or a `bun` on `PATH`, the pinned version or newer, installing
-  the host's packages for them; without one it reports them skipped. Only one
-  build runs per checkout at a time there too, with `flock` for the lock.
+- without web views, no Bun. CMake runs the host's Bun tests, `app-host`
+  and `gui-runner`, with `BUN` or a `bun` on `PATH`, the pinned version or
+  newer, installing the host's packages for them; without one it reports
+  them skipped. Only one build runs per checkout at a time there too, with
+  `flock` for the lock.
 
 `M-x portal-build` checks for each of them before it starts, and names what
 is missing. A first build takes three to four minutes on ten cores, most of
@@ -215,8 +219,8 @@ sh test/linux-follow.sh page
 ```
 
 CTest leaves out the suite of the macOS Ghostty wrapper, `libghostty-spm`,
-of the macOS VM runner, and `app-host-seam`, which starts the compiled host,
-and adds `linux-module`, which loads the built
+of the macOS VM runner, and, without web views, `app-host-seam`, which
+starts the compiled host, and adds `linux-module`, which loads the built
 module in batch Emacs; and `shared-macos`, which compiles each C file of
 `native/Shared` for macOS with Zig's cross-compile, since nothing here runs
 them on a Mac. The Python tests skip those of Swift helpers and of
@@ -423,7 +427,8 @@ does not hot-reload that library.
 
 The single build command produces `build/portal.bundle`,
 `build/portal-host` and `build/licenses`; a [Linux build](#building-on-linux)
-has `build/portal.so` and `build/ghostty-linux` for the bundle, and no host. The bundle contains the one native Emacs module at
+has `build/portal.so` and `build/ghostty-linux` for the bundle, and
+`build/portal-web.so` and the host only with web views. The bundle contains the one native Emacs module at
 `Contents/MacOS/portal.dylib` and Ghostty's resources. CMake recompiles the host when its TypeScript entry point
 or HTML changes. Both binaries are built for the current Mac's CPU
 architecture and macOS 13 or later; see [supported platforms](docs/platforms.md)
@@ -441,7 +446,8 @@ the library and the resources, and deletes Ghostty's source copy and Zig's
 cache for it, over 1 GB more. Its next build starts afresh. Build without
 `--prune` for development.
 
-On macOS `./build.sh` chooses the Bun that compiles the host with
+Where it builds the host, on macOS and on Linux with web views, `./build.sh`
+chooses the Bun that compiles it with
 `tools/resolve-bun.sh`: the `BUN` environment variable, then Portal's pinned
 Bun cached in `build/tools/` (or `PORTAL_TOOLS_DIR`), downloaded and verified
 when missing. It never takes a `bun` from `PATH`, however new: the host
@@ -451,7 +457,7 @@ manifest names. `PORTAL_BUN_DOWNLOAD=0` disables the download. A
 Plain `cmake` asks `tools/resolve-bun.sh` too, records its choice, and
 chooses again if that file disappears; run `cmake --fresh --preset dev` to
 rediscover every tool. The manifest pins the release's builds for macOS and
-for Linux with glibc, which a Linux checkout can fetch for the host checks.
+for Linux with glibc.
 Update the pinned version, its asset URLs and digests together in
 `tools/bun.manifest`, and test the build with it.
 
@@ -465,8 +471,8 @@ names.
 
 To distribute this layout, include `LICENSE` and all `portal*.el` files at the
 package root, `build/portal-host`, the complete `build/portal.bundle` (on Linux,
-`build/portal.so` and `build/ghostty-linux` as `--prune` leaves it, and no
-host),
+`build/portal.so` and `build/ghostty-linux` as `--prune` leaves it, and
+`build/portal-web.so` and the host where the build made them),
 `build/licenses` and `build/portal-build.eld`, or set `portal-build-directory`
 to where the build outputs are; the host needs no adjacent web assets. Without
 `native/`, Portal accepts only a record from the same `Version:` as `portal.el`. Keep the

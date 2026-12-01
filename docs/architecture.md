@@ -4,7 +4,7 @@
 
 Portal's single native module has C Emacs bindings and a C core over a Swift
 macOS backend; a Linux backend, in C, has views, input, terminals with a
-local shell and pages, but not yet most of the web primitives. Navigate by boundaries, not separate feature
+local shell and pages. Navigate by boundaries, not separate feature
 libraries:
 
 - [`portal-view.el`](../portal-view.el) owns Lisp-side view lifetime, placement and
@@ -1003,8 +1003,44 @@ as WebKit's own Wayland seat counts it; a touchpad's or pointing stick's
 scroll is in pixels, precise, as GDK's source device for the event says.
 The pointer's shape is the page's, by its CSS name.
 
+**What the core is asked, and what the page is told.** WPE WebKit lets
+Portal answer a navigation, a response, a download's file and a request
+for the camera or microphone later: each crosses to Emacs's thread, where
+the core answers, and the answer back. A window a page asks for WebKit
+wants at once, made from the opener's web view, so WebKit's thread waits
+while Emacs's asks the core, which has the window's view made with no web
+view yet; WebKit's thread then makes it. Emacs's thread never waits on
+WebKit's meanwhile: when it already is, opening or closing another view,
+it refuses the window instead, and the page gets none. A window shares its
+opener's web process, which ends with the last of them.
+
+WPE WebKit does not say which frame posted a message or asks to navigate.
+So a hosted app's bridge is a script in a world of its own, in the top
+frame only, which no other frame's script can reach: the page's
+`portalBridge.postMessage` hands it the message by an event on the
+document, and it checks that the message is a JSON object and posts it on.
+The core's links script runs in another world. A link the user clicks
+counts as the main frame's navigation, decided before its site answers;
+any other navigation is asked about again as its response comes, which
+WebKit says is the main frame's or not: a hosted app's script that moves
+its page to another site is caught there, and the site opens in the
+browser.
+
+A find puts the selection where finding starts, from what is on screen,
+with a script of its own world, as macOS does, and WebKit then selects the
+next match and counts them; it does not say which of them is selected, so
+the index is unknown, as with macOS's public find. A failed find clears
+the selection, in WebCore, on both. Appearance is WebKit's dark mode,
+which is the process's, its primary display's setting, so every page
+shows the appearance set last; the system's is the desktop's, which the
+XDG desktop portal says and terminals follow too. Opacity below 1 clears
+the page's background, so WebKit's frames carry alpha, which the
+compositor blends with Emacs's pane under the view. WPE WebKit has no
+printing at all: printing fails, saying so.
+
 **Closing a page** goes: an offer still waiting answered "not used"; the
-presenter forgets it; the view's surface destroyed; its WebKit view's
-process ended and the view released, on WebKit's thread, which Emacs's
-waits for; the stage's buffers destroyed, the frames they held given back
-to WebKit.
+presenter forgets it; the view's surface destroyed; its downloads
+cancelled, each ending in its own time, its file removed; its WebKit
+view's process ended, unless a window it opened or its opener still shares
+it, and the view released, on WebKit's thread, which Emacs's waits for;
+the stage's buffers destroyed, the frames they held given back to WebKit.

@@ -276,12 +276,12 @@ supported route: Gatekeeper sees every file in it as quarantined. Use
 `M-x portal-download-runtime` instead.
 
 On Linux the same install takes one of two archives, for x86-64 and for
-aarch64, each holding the module and Ghostty's library and resources, and no
-app host: Linux has terminals, Rex blocks and pages, not hosted apps or the
-launcher. Neither archive has web views yet: they are built on Ubuntu 26.04,
-which packages no WPE WebKit, and a web view from one says so. A
-[build](../CONTRIBUTING.md#building-on-linux) where WPE WebKit's development
-files are installed has them.
+aarch64, each holding the module and Ghostty's library and resources. Linux
+has terminals, Rex blocks, web views and hosted apps, but not the launcher.
+Neither archive has web views yet, nor the app host their hosted apps need:
+they are built on Ubuntu 26.04, which packages no WPE WebKit, and a web view
+from one says so. A [build](../CONTRIBUTING.md#building-on-linux) where WPE
+WebKit's development files are installed has both.
 Neither needs a compiler, CMake or Zig. [Supported
 platforms](platforms.md#the-downloaded-runtime) says where each has run. The
 Emacs process chooses, not the
@@ -367,8 +367,9 @@ A compatible Bun has `Bun.markdown.html` and is at least the pinned version.
 Set `portal-build-download-bun` to nil, or `PORTAL_BUN_DOWNLOAD=0`, to never
 download. Portal never changes your shell configuration or installed Bun.
 
-On Linux, which has no hosted apps yet, the build makes no app host and needs
-no Bun: see [building on Linux](../CONTRIBUTING.md#building-on-linux).
+On Linux the build makes the app host only with web views, where WPE WebKit's
+development files are, and needs Bun only then: see
+[building on Linux](../CONTRIBUTING.md#building-on-linux).
 
 ## Disk use and removal
 
