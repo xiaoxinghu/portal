@@ -755,7 +755,7 @@ bool portal_web_answer(portal_view *web, uint64_t question, int64_t choice,
 }
 
 /* Before the first web view, no page has a clipboard to be told of. */
-bool portal_web_clipboard(portal_string text, portal_text *error)
+bool portal_web_clipboard(const portal_string *text, portal_text *error)
 {
     (void) error;
     if (web_object)

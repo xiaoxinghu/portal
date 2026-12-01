@@ -1298,9 +1298,13 @@ quits for `quit'.  Returns the question's message."
                                       (lambda (text)
                                         (and text (string-search "from elsewhere" text))))
           ;; A clipboard cleared, or holding no text, pastes nothing, not
-          ;; the text it held before.
+          ;; the text it held before: cleared after Emacs's text too.
           (let ((before (plist-get (portal-linux-web--seen target) :field)))
             (dolist (clear (list (lambda () (portal-linux-terminal--set-clipboard nil))
+                                 (lambda ()
+                                   (gui-set-selection 'CLIPBOARD "from Emacs again")
+                                   (portal-linux-gui--pause 0.3)
+                                   (portal-linux-terminal--set-clipboard nil))
                                  (lambda ()
                                    (should (eql 0 (call-process-shell-command
                                                    "printf '\\211PNG' | wl-copy --type image/png"))))))

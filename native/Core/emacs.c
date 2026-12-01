@@ -327,9 +327,7 @@ STRINGS(web_receive, portal_web_views_receive(a[0], result, error))
 STRINGS(web_go, portal_web_views_go(a[0], a[1], error))
 STRINGS(web_download_directory, portal_web_views_download_directory(a[0], error))
 STRINGS(web_find_done, portal_web_views_find_done(a[0], error))
-#ifdef PORTAL_WEB_TOOLKIT
-STRINGS(web_clipboard, portal_web_clipboard(a[0], error))
-#endif
+
 STRINGS(terminal_themes, portal_terminals_themes(result, error))
 #ifdef PORTAL_TERMINAL_ENGINE
 STRINGS(terminal_engine, portal_terminal_engine(result, error))
@@ -782,6 +780,19 @@ LISP_FUNCTION(Fweb_zoom)
 }
 
 #ifdef PORTAL_WEB_TOOLKIT
+LISP_FUNCTION(Fweb_clipboard)
+{
+    portal_text text = {0}, error = {0};
+    emacs_value result = NULL;
+    bool held = env->is_not_nil(env, args[0]);
+    if (!held || read_text(env, args[0], &text)) {
+        portal_string borrowed = borrow(text);
+        result = done(env, portal_web_clipboard(held ? &borrowed : NULL, &error), &error);
+    }
+    free(text.data);
+    return result;
+}
+
 LISP_FUNCTION(Fweb_answer)
 {
     portal_text target = {0}, error = {0};
@@ -1028,8 +1039,9 @@ static const struct export {
     {"portal--web-answer", 4, 4, Fweb_answer, NULL,
      "Answer QUESTION of web view TARGET's page with CHOICE, an index or -1 for dismissed, "
      "and TEXTS, a vector of strings or nil."},
-    {"portal--web-clipboard", 1, 1, STRINGS_FUNCTION(web_clipboard, RESULT_T),
-     "Say that Emacs has taken the clipboard, holding TEXT, for web views to paste."},
+    {"portal--web-clipboard", 1, 1, Fweb_clipboard, NULL,
+     "Say that Emacs has taken the clipboard, holding TEXT, for web views to paste; nil, that "
+     "it no longer holds it."},
 #endif
     {"portal--terminal-theme", 1, 2, Fterminal_theme, NULL,
      "Apply THEME to all terminals, or THEME in light appearance and DARK in dark; "

@@ -93,7 +93,7 @@ struct portal_web_object {
     bool (*answer)(struct portal_view *view, uint64_t question, int64_t choice,
                    const portal_string *texts, size_t count, portal_text *error);
     /* portal.h's portal_web_clipboard, once a web view has been made. */
-    void (*clipboard)(portal_string text);
+    void (*clipboard)(const portal_string *text);
 };
 
 /* Start the page's side with HOST, which stays as long as the process, and

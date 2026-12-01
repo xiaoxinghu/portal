@@ -1027,7 +1027,8 @@ Emacs's pgtk selection holds, and Emacs, once it has owned the clipboard,
 answers with its own value after GTK has taken it. So what a page copies
 goes to Lisp as a `copied` message, which `kill-new` puts in the kill ring
 and on the clipboard; what Emacs puts there, Lisp says with
-`portal--web-clipboard`, from `gui-backend-set-selection`; and GTK reads
+`portal--web-clipboard`, from `gui-backend-set-selection`, and when it loses
+the clipboard, from `pgtk-lost-selection-functions`; and GTK reads
 only what other programs put there, each time the clipboard's owner
 changes. A reading with no text is Emacs's own selection when Emacs took
 the clipboard last and no owner named its formats; otherwise the clipboard

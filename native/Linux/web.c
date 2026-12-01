@@ -866,21 +866,30 @@ static void read_html(GtkClipboard *clipboard, GtkSelectionData *selection, gpoi
     reading_answered(reading);
 }
 
-/* Emacs took the clipboard, holding TEXT, which GTK cannot read from
-   Emacs's own process: WebKit's thread takes TEXT as the system's. */
-static void web_clipboard(portal_string text)
+/* Read the system's clipboard for WebKit, as its owner changed. */
+static void clipboard_owned(GtkClipboard *clipboard, GdkEvent *event, gpointer data);
+
+/* Emacs took the clipboard, holding *TEXT, which GTK cannot read from
+   Emacs's own process: WebKit's thread takes *TEXT as the system's.  For a
+   null TEXT, Emacs lost it, as when another program cleared it: what it
+   holds now is read, nothing no longer Emacs's own. */
+static void web_clipboard(const portal_string *text)
 {
+    if (!text) {
+        emacs_owns = false;
+        clipboard_owned(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), NULL, NULL);
+        return;
+    }
     readings++;
     emacs_owns = true;
     struct reading *reading = g_new0(struct reading, 1);
-    reading->text = g_bytes_new(text.data, text.length);
+    reading->text = g_bytes_new(text->data, text->length);
     if (still_copied(reading->text))
         reading_free(reading);
     else
         on_webkit(read_on_webkit, reading, reading_free);
 }
 
-/* Read the system's clipboard for WebKit, as its owner changed. */
 static void clipboard_owned(GtkClipboard *clipboard, GdkEvent *event, gpointer data)
 {
     (void) event, (void) data;

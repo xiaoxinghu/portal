@@ -1669,7 +1669,12 @@ pushed onto `asked', which BODY binds."
         (setq portal-fake-native-log nil)
         (portal-web--share-clipboard #("killed" 0 6 (face bold)))
         (should (equal (portal-fake-native-calls 'portal--web-clipboard) '(("killed"))))
-        (should-not (get-text-property 0 'face (caar (portal-fake-native-calls 'portal--web-clipboard))))))))
+        (should-not (get-text-property 0 'face (caar (portal-fake-native-calls 'portal--web-clipboard))))
+        ;; Losing the clipboard, as when another program clears it, says so.
+        (setq portal-fake-native-log nil)
+        (run-hook-with-args 'pgtk-lost-selection-functions 'PRIMARY)
+        (run-hook-with-args 'pgtk-lost-selection-functions 'CLIPBOARD)
+        (should (equal (portal-fake-native-calls 'portal--web-clipboard) '((nil))))))))
 
 (provide 'portal-web-tests)
 ;;; portal-web-tests.el ends here

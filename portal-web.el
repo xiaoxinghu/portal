@@ -267,7 +267,8 @@ The view starts in `portal-web-appearance', inspectable when
 ;; which goes in the kill ring and so on the clipboard; and a page pastes
 ;; what the module last learned the clipboard holds.  GTK in Emacs's own
 ;; process cannot read what Emacs itself put there, so Emacs tells the
-;; pages what it holds when a web view opens and each time it takes it.
+;; pages what it holds when a web view opens and each time it takes it,
+;; and when it loses it, as when another program clears it.
 (defun portal-web--share-clipboard (&optional text)
   "Tell pages that Emacs's clipboard holds TEXT.
 Without TEXT, tell them what it holds, if Emacs owns it."
@@ -282,6 +283,15 @@ Without TEXT, tell them what it holds, if Emacs owns it."
   "Tell pages what Emacs put on the clipboard, VALUE for SELECTION CLIPBOARD."
   (when (and (eq selection 'CLIPBOARD) (stringp value))
     (portal-web--share-clipboard value)))
+
+(defvar pgtk-lost-selection-functions)
+
+(defun portal-web--clipboard-lost (selection)
+  "Tell pages that Emacs no longer holds SELECTION, when it is CLIPBOARD."
+  (when (and (eq selection 'CLIPBOARD) (fboundp 'portal--web-clipboard))
+    (ignore-errors (portal--web-clipboard nil))))
+
+(add-hook 'pgtk-lost-selection-functions #'portal-web--clipboard-lost)
 
 (defun portal-web-reload ()
   "Load this buffer's page again.

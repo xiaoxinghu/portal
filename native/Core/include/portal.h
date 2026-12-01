@@ -287,11 +287,13 @@ bool portal_web_print(portal_view *web, const portal_string *file, portal_text *
    another page, takes no answer, and that is no failure. */
 bool portal_web_answer(portal_view *web, uint64_t question, int64_t choice,
                        const portal_string *texts, size_t count, portal_text *error);
-/* Emacs has taken the clipboard, which holds TEXT: pages paste TEXT from
-   now on, until the clipboard changes again.  Emacs serves its own
+/* Emacs has taken the clipboard, which holds *TEXT: pages paste *TEXT from
+   now on, until the clipboard changes again; or, for a null TEXT, Emacs no
+   longer owns it, and pages paste what it holds now.  Emacs serves its own
    selection to other programs, but the toolkit's clipboard in its own
-   process cannot read it, so Emacs says what it holds. */
-bool portal_web_clipboard(portal_string text, portal_text *error);
+   process cannot read it, so Emacs says what it holds, and when it stops
+   holding it. */
+bool portal_web_clipboard(const portal_string *text, portal_text *error);
 #endif
 
 /* Terminal views.  The core implements the terminal Lisp functions with
