@@ -1,8 +1,9 @@
 # Bun build and distribution options
 
-Recorded: 2026-09-17. Updated: 2026-11-21. Status: Mac builds compile the host
-with the pinned Bun, downloaded when needed; Linux builds no host; prebuilt
-hosts remain deferred.
+Recorded: 2026-09-17. Updated: 2026-12-02. Status: builds with web views compile
+the host with the pinned Bun, downloaded when needed: every Mac build, and a
+Linux build where WPE WebKit's development files are; prebuilt hosts remain
+deferred.
 
 ## Current behaviour
 
@@ -16,9 +17,11 @@ the one its tag's manifest names. `M-x portal-build` runs the same script with
 a cache under `user-emacs-directory`, so package upgrades reuse it. See
 [Bun in the installation guide](install.md#bun).
 
-On Linux, which has no hosted apps yet, the build makes no host and needs no
-Bun. CMake runs the host's Bun tests with `BUN` or a `bun` on `PATH`, and
-reports them skipped without one.
+On Linux the host serves web views' hosted apps, so the build makes it as the
+Mac's does where it makes web views, where pkg-config finds WPE WebKit's
+`wpe-webkit-2.0` and `wpe-platform-2.0`. Without them the build makes no host
+and needs no Bun: CMake runs the host's Bun tests with `BUN` or a `bun` on
+`PATH`, and reports them skipped without one.
 This follows the native package installation research, which preferred an
 Emacs-owned persistent cache to a per-checkout directory.
 
@@ -43,7 +46,7 @@ installation step.
 Implemented by `tools/resolve-bun.sh`:
 
 - Pin a Bun version and archive checksum per supported Mac architecture, and
-  for Linux with glibc, which only the host's tests could use today.
+  for Linux with glibc.
 - Download and extract into a private cache: `build/tools/` for `./build.sh`,
   `~/.emacs.d/portal/tools/` for `M-x portal-build`.
 - Verify the checksum before extraction and execution.
@@ -97,5 +100,5 @@ release users receive compiled hosts.
 
 Automatic download is implemented for source builds; prebuilt distribution
 remains a proposal. The runtime downloads' Mac archive will carry the compiled
-host as the build makes it, and the Linux archive none, until Linux has web
-views.
+host as the build makes it, and the Linux archive none, until its builder has
+WPE WebKit and so web views.

@@ -29,8 +29,8 @@ For an SSH-only test account, set these in its `~/.zshenv` so non-interactive
 builds inherit them. Verify actual native compilation, not only
 `native-comp-available-p`, before saving a prepared VM.
 
-On Linux, where Portal has views, terminals and pages and no hosted apps
-yet, the checks are those [Contributing](../CONTRIBUTING.md#building-on-linux) lists,
+On Linux, where Portal has views, terminals, pages and hosted apps, the
+checks are those [Contributing](../CONTRIBUTING.md#building-on-linux) lists,
 with [two graphical ones](#linux-graphical-checks) of their own.
 
 ## Writing tests
@@ -641,8 +641,24 @@ it, both at 60 frames a second; text and a dead key in its field, a chord
 it uses kept and one it does not handed to Emacs, and a chord the page was
 too busy to answer in time not answering a later one; the pointer's shape,
 a click on a link, a double click, and three notches of the wheel as three
-of WebKit's steps. They need `portal-web.so` and WPE WebKit, and skip
-without them.
+of WebKit's steps. Then the web primitives, with pages that a small HTTP
+server in the test serves where a page needs a site: a hosted app's page
+posting and receiving over the bridge while a frame of another site in it
+cannot, a link to a file handed to Emacs, and another site, by a click or
+by the page's script, opened in the browser instead; a see-through app's
+opacity, read from the output's pixels over the green pane; finding,
+forward, backward and around the page's ends, with and without case, past
+the most a page counts, and the selection kept when finding ends; zoom and
+the appearance; windows by a link to `target=_blank` and by
+`window.open`, with their opener, one closing itself; a window asked for
+while Emacs's thread waits on WebKit's, refused; downloads by a link's
+`download` and by an attachment, under new names, and one cancelled with
+its page, which leaves no file; printing, the camera and a message to a
+page that is no hosted app, refused, saying so; and a Markdown preview and
+a drawing, saved over the bridge, on the app host the build made. What a
+page would open in the browser goes to the file `PORTAL_TEST_BROWSER`
+names, which `linux-gui.sh` sets, and no browser opens. They need
+`portal-web.so` and WPE WebKit, and skip without them.
 
 `linux-follow.sh` is the check that a view is never out of place.
 [A fresh Emacs](../test/portal-linux-follow.el) changes a view's pane, one

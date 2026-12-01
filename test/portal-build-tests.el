@@ -50,9 +50,11 @@ and no ZIG names the Zig, which would hide the tests' stand-ins."
   "Make the tree's build complete, recording IDENTITY or the sources' identity."
   (dolist (file portal-build--artifacts)
     (portal-build-test--write (concat "build/" file) ""))
-  ;; A Linux build with web views: WPE WebKit's development files were there.
+  ;; A Linux build with web views, and the app host their hosted apps need:
+  ;; WPE WebKit's development files were there.
   (when (eq system-type 'gnu/linux)
-    (portal-build-test--write (concat "build/" portal-build--web) ""))
+    (portal-build-test--write (concat "build/" portal-build--web) "")
+    (portal-build-test--write "build/portal-host" ""))
   (portal-build-test--write "build/portal-build.eld"
                             (prin1-to-string
                              (list :identity (or identity (portal-build-source-identity))
@@ -482,8 +484,7 @@ echo \"TOOLS=$PORTAL_TOOLS_DIR\"\nmkdir -p build\n")
 (ert-deftest portal-build-server-offers-a-build-for-its-own-host ()
   ;; A build that makes a host, as the Mac's does, on any platform.
   (portal-build-test--with-root
-    (let ((portal-build--host "portal-host")
-          (portal-build--artifacts (cl-adjoin "portal-host" portal-build--artifacts
+    (let ((portal-build--artifacts (cl-adjoin "portal-host" portal-build--artifacts
                                               :test #'equal))
           (portal-server-program nil) checked)
       ;; Tests and callers find the host to run without reading the option.
@@ -507,20 +508,32 @@ echo \"TOOLS=$PORTAL_TOOLS_DIR\"\nmkdir -p build\n")
           (should-error (portal-start-server) :type 'user-error)))
       (should-not checked))))
 
-(ert-deftest portal-build-linux-has-no-host-to-offer ()
-  ;; Linux builds no host: the module alone is a complete build, and the
-  ;; host's absence is told as the want of web views, not as a build to make.
-  (should (eq (null portal-build--host) (not (eq system-type 'darwin))))
+(ert-deftest portal-build-linux-has-a-host-with-its-web-views ()
+  ;; A Linux build makes the host where it makes web views: without them the
+  ;; module alone is a complete build, and the host's absence is told as the
+  ;; want of web views, not as a build to make; with them the host is part
+  ;; of a complete build.
+  (skip-unless (eq system-type 'gnu/linux))
   (portal-build-test--with-root
-    (let ((portal-build--host nil)
-          (portal-build--artifacts (remove "portal-host" portal-build--artifacts))
-          (portal-server-program nil))
+    (let ((portal-server-program nil))
+      ;; Not built yet: the build is offered, whatever it will make.
+      (cl-letf (((symbol-function 'portal-build-ensure)
+                 (lambda () (user-error "Offered a build"))))
+        (should (equal (cadr (should-error (portal-start-server) :type 'user-error))
+                       "Offered a build")))
       (portal-build-test--complete)
+      (should (equal (portal-build--host) "portal-host"))
       (should-not (portal-build-problem))
-      (should-not (file-exists-p (portal-build-file "portal-host")))
-      (cl-letf (((symbol-function 'portal-build-ensure) (lambda () (ert-fail "Ensured")))
-                ((symbol-function 'make-process) (lambda (&rest _) (ert-fail "Started"))))
-        (should (string-match-p "no hosted apps on .* yet, so it has no app host"
+      (delete-file (portal-build-file "portal-host"))
+      (should (eq (portal-build-problem) 'missing))
+      (should (equal (portal-build--describe 'missing)
+                     "Portal's native module and app host are not built"))
+      ;; Without web views.
+      (delete-file (portal-build-file portal-build--web))
+      (should-not (portal-build--host))
+      (should-not (portal-build-problem))
+      (cl-letf (((symbol-function 'make-process) (lambda (&rest _) (ert-fail "Started"))))
+        (should (string-match-p "no web views, so it has no app host: .*WPE WebKit"
                                 (cadr (should-error (portal-start-server)
                                                     :type 'user-error)))))
       (should (equal (portal-build--describe 'missing) "Portal's native module is not built"))
@@ -584,13 +597,15 @@ echo \"TOOLS=$PORTAL_TOOLS_DIR\"\nmkdir -p build\n")
             (delete-directory (portal-build-file "") t)
             (funcall probe)
             (should (equal loaded (list (expand-file-name portal-build--module elsewhere))))
-            (should (equal started (and portal-build--host
-                                        (list (expand-file-name portal-build--host elsewhere)))))
+            ;; The tree's build has web views, and so a host, on Linux too.
+            (should (equal started (list (expand-file-name "portal-host" elsewhere))))
             ;; A file of the runtime missing, then a build of other sources:
             ;; refused before anything loads.
             (setq loaded nil)
             (let ((resource (expand-file-name (car (last portal-build--artifacts
-                                                         (if portal-build--host 2 1)))
+                                                         (if (member "portal-host"
+                                                                     portal-build--artifacts)
+                                                             2 1)))
                                               elsewhere)))
               (rename-file resource (concat resource ".away"))
               (should (string-match-p (regexp-quote resource)

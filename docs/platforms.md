@@ -16,7 +16,7 @@ separate claims.
 | GNU Emacs 31.1 NS | any | Intel | Unverified | Unverified |
 | x86_64 Emacs under Rosetta | any | Apple Silicon | Unsupported | Unsupported |
 | GNU Emacs 30 or earlier | any | any | Unsupported: refused | Unsupported: refused |
-| GNU Emacs 31.1 pgtk on Linux, Wayland | — | any | Terminals, Rex connections, blocks' screens and pages unverified, run on one machine; no hosted apps yet. See [Linux](#linux) | Unsupported: refused |
+| GNU Emacs 31.1 pgtk on Linux, Wayland | — | any | Terminals, Rex connections, blocks' screens, pages and hosted apps unverified, run on one machine. See [Linux](#linux) | Unsupported: refused |
 | Text frames, terminal-only builds, non-NS builds on macOS, other systems | — | — | Unsupported: refused | Unsupported: refused |
 
 Revision `a360712c9d272d950d8d8255ef74570f7e90b7d9` is the `emacs-31.1` release
@@ -79,20 +79,24 @@ other than US English have not run.
 
 ## Linux
 
-On Linux Portal has terminals and pages, and no hosted apps yet. Its
+On Linux Portal has terminals, pages and hosted apps. Its
 native module builds there and loads into an Emacs 31.1 built with pgtk,
 and a terminal runs your login shell in a pane of a frame on Wayland, drawn
 by [Portal's own build of Ghostty](../CONTRIBUTING.md#ghostty-on-linux).
 Emacs [connects to a Rex server](rex.md#on-linux) there, and a window that
 shows a block's buffer shows the block's screen. A web view shows a page of
 WPE WebKit's, which the system provides, WPE WebKit 2.0 with its
-WPEPlatform API: `M-x portal-open-url` and `portal-render-html` load a
-page, and the other web commands fail, saying what Linux lacks. Without
-WPE WebKit, or with a build made without its development files, Portal
-loads and terminals work, and a web view fails saying what to install.
-The [downloaded runtimes](install.md#downloaded-runtimes) have no web views
-yet. A hosted app needs the app host, which a Linux build does not make, so
-it needs no Bun.
+WPEPlatform API, and the web commands work as on macOS, but for what WPE
+WebKit lacks: printing fails, saying so; finding counts the matches but
+cannot say which is selected; the appearance is every page's, the one set
+last; a page's camera and microphone are refused, and its menus, dialogs
+and file choosing are not drawn yet. A build with web views also makes
+the app host, which serves hosted apps such as Markdown previews and
+drawings, and so needs Bun. Without WPE WebKit, or with a build made
+without its development files, Portal loads and terminals work, a web view
+fails saying what to install, and the build makes no host and needs no
+Bun. The [downloaded runtimes](install.md#downloaded-runtimes) have no web
+views yet, nor a host.
 Other frames are refused before any native code loads, with the reason: an
 Emacs built without pgtk, a text terminal, or a pgtk frame that GDK put on
 X11. [Building on Linux](../CONTRIBUTING.md#building-on-linux) says what a

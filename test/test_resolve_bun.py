@@ -234,6 +234,10 @@ class BuildScriptTests(unittest.TestCase):
             cmake = bin_directory / "cmake"
             cmake.write_text('#!/bin/sh\necho "cmake $*" >> "$(dirname "$0")/calls"\n')
             cmake.chmod(0o755)
+            # No WPE WebKit's development files, so no web views and no host.
+            pkg_config = bin_directory / "pkg-config"
+            pkg_config.write_text("#!/bin/sh\nexit 1\n")
+            pkg_config.chmod(0o755)
             # Neither Bun nor a way to download one: build.sh asks for none.
             env = {
                 "HOME": directory,
@@ -247,6 +251,40 @@ class BuildScriptTests(unittest.TestCase):
             self.assertNotIn("resolve-bun", result.stderr)
             self.assertNotIn("-DBUN", (bin_directory / "calls").read_text())
             self.assertFalse((checkout / "no tools").exists())
+
+    @unittest.skipIf(sys.platform == "darwin", "the Mac builds the app host")
+    def test_linux_with_web_views_builds_the_host_with_bun(self):
+        with tempfile.TemporaryDirectory(prefix="portal build ") as directory:
+            checkout = Path(directory)
+            shutil.copy(ROOT / "build.sh", checkout / "build.sh")
+            shutil.copytree(ROOT / "tools", checkout / "tools")
+            bin_directory = checkout / "bin"
+            bin_directory.mkdir()
+            cmake = bin_directory / "cmake"
+            cmake.write_text('#!/bin/sh\necho "cmake $*" >> "$(dirname "$0")/calls"\n')
+            cmake.chmod(0o755)
+            # WPE WebKit's development files: web views, and the host for
+            # their hosted apps, compiled with the Bun chosen as on the Mac.
+            pkg_config = bin_directory / "pkg-config"
+            pkg_config.write_text("#!/bin/sh\nexit 0\n")
+            pkg_config.chmod(0o755)
+            chosen = fake_bun(checkout / "chosen" / "bun")
+            env = {
+                "HOME": directory,
+                "PATH": f"{bin_directory}:/usr/bin:/bin:/usr/sbin:/sbin",
+                "PORTAL_BUN_DOWNLOAD": "0",
+                "PORTAL_TOOLS_DIR": str(checkout / "no tools"),
+            }
+            result = subprocess.run(["/bin/sh", str(checkout / "build.sh"), f"-DBUN={chosen}"],
+                                    env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("(BUN)", result.stderr)
+            self.assertIn(f"-DBUN={chosen}", (bin_directory / "calls").read_text())
+            # Without a Bun, the build stops, saying so.
+            result = subprocess.run(["/bin/sh", str(checkout / "build.sh")],
+                                    env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("no compatible Bun", result.stderr)
 
 
 class BuildLockTests(unittest.TestCase):

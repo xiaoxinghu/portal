@@ -60,6 +60,15 @@ struct portal_wayland {
        for a buffer turned over (views.c, clip). */
     bool crops_buffer;
 };
+/* The desktop's light or dark preference, as the XDG desktop portal says
+   it, org.freedesktop.appearance's color-scheme: dark for 1, light for no
+   preference and for 2.  The first call asks the portal, for at most a
+   quarter of a second, and follows its changes from then on; LISTEN's
+   CHANGED is called with each change, on the module thread.  Terminals and
+   pages follow it. */
+bool portal_linux_desktop_dark(void);
+void portal_linux_desktop_listen(void (*changed)(bool dark));
+
 /* The display and its globals, bound at the first call.  Fails for an Emacs
    with no display, for a display that is not Wayland, and for a compositor
    that lacks one of them. */

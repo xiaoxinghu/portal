@@ -135,7 +135,8 @@ count reads `1000+`. The match's number is shown only when Portal knows it:
 for a match in a frame within the page, or in an image's Live Text, it says
 the count alone, `12 sh`, and never says it wrapped. A page without a match says `No match for "sh"`.
 Where the system's WebKit cannot count, the echo area shows the text alone once
-it is found.
+it is found. On Linux WPE WebKit counts the matches but does not say which of
+them is selected, so a find says the count alone, `12 sh`.
 
 `+` or Command-= (`portal-web-zoom-in`) and `-` or Command-- (`portal-web-zoom-out`)
 step through `portal-web-zoom-steps`, and `0` or Command-0
@@ -175,6 +176,9 @@ says once the file is written, or why it could not be. From Lisp:
 
 Printing uses the page's print styles. Markdown previews print light, even
 in dark appearance.
+
+On Linux printing fails, saying so: WPE WebKit, which draws Linux's pages,
+has no printing, neither the panel nor a PDF.
 
 ## Markdown previews
 
@@ -319,7 +323,10 @@ scripts, styles and images. JavaScript is enabled by default.
   bridge because long paths would not fit in notification records.
 - CSS's `prefers-color-scheme` reflects system appearance, not a frame's forced
   `ns-appearance`. Setting `portal-web-appearance` to `light` or `dark`
-  overrides every web view, open or new.
+  overrides every web view, open or new. On Linux the system's is the
+  desktop's light or dark, as the XDG desktop portal says it, and every page
+  shows the appearance set last, even one opened with an `:appearance` of
+  its own: WPE WebKit's dark mode is the process's.
 - With page focus, unused chords reach Emacs and the configured escape
   (Control-backtick by default) returns control to Emacs. Clicking
   to enter sends `select TARGET`; Emacs selects the view's pane.
@@ -475,3 +482,6 @@ Emacs.app names them in its `NSCameraUsageDescription` and
 Privacy & Security, Camera or Microphone, then restart Emacs. Refused
 there, the page gets an error. As in browsers, only secure pages can ask:
 HTTPS, and `http://localhost` or `127.0.0.1`.
+
+On Linux a page's request for the camera or microphone is refused: Portal
+does not ask it there yet.
