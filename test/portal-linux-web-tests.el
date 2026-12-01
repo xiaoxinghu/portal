@@ -118,14 +118,16 @@ page's directory deleted."
     (and title (string-prefix-p "{" title)
          (json-parse-string title :object-type 'plist :array-type 'list))))
 
-(defun portal-linux-web--open (&optional url)
+(defun portal-linux-web--open (&optional url options)
   "Open URL, or the tests' page, in the selected pane, in a new buffer.
-Its pane is green underneath, and its keymap one of the test's own.
-Returns the view's target once the page has loaded and shows."
+The view has OPTIONS besides those `portal-web-open' gives it.  Its pane
+is green underneath, and its keymap one of the test's own.  Returns the
+view's target once the page has loaded and shows."
   (switch-to-buffer (generate-new-buffer "*portal-linux-web*"))
   (face-remap-add-relative 'default :background portal-linux-gui--pane)
-  (let ((target (portal-web-open
-                 (or url (portal-linux-web--file "page.html" portal-linux-web--page)))))
+  (let ((target (portal-web--open
+                 (or url (portal-linux-web--file "page.html" portal-linux-web--page))
+                 options)))
     (use-local-map (make-sparse-keymap))
     (portal-linux-gui--wait (lambda () (portal-linux-gui--get :showing target)))
     (portal-linux-gui--wait (lambda () (not (portal-linux-gui--get :loading target))))
@@ -447,6 +449,530 @@ addEventListener('keydown', (event) => {
             (ert-info ((format "Scrolled %s pixels" scroll))
               (should (< 150 scroll 320))))
           (portal-linux-gui--events))))))
+
+;;; The web primitives
+
+(defun portal-linux-web--serve (routes)
+  "Serve ROUTES on 127.0.0.1, and return the server process.
+Each route is (PATH . RESPONSE): RESPONSE is the text of an HTML page, or a
+plist of :type, :headers, a string of header lines, :body, and :hold, a
+number of the body's bytes after which the server sends nothing more,
+holding the connection open.  The server's `:requests' property lists the
+paths asked for, newest first.  `portal-linux-web--stop' ends it."
+  (let ((server
+         (make-network-process
+          :name "portal-linux-web-server" :server t :host "127.0.0.1" :service t
+          :family 'ipv4 :noquery t :coding 'binary
+          :filter
+          (lambda (client text)
+            (let ((request (concat (process-get client :request) text)))
+              (process-put client :request request)
+              (when (and (string-match "\\`GET \\([^ ?]*\\)[^ ]* HTTP" request)
+                         (string-search "\r\n\r\n" request))
+                (let* ((path (match-string 1 request))
+                       (server (process-get client :server))
+                       (response (cdr (assoc path (process-get server :routes))))
+                       (response (if (stringp response) (list :body response) response))
+                       (body (encode-coding-string (or (plist-get response :body) "") 'utf-8)))
+                  (process-put server :requests (cons path (process-get server :requests)))
+                  (process-send-string
+                   client
+                   (concat (if response "HTTP/1.1 200 OK\r\n" "HTTP/1.1 404 Not Found\r\n")
+                           "Content-Type: " (or (plist-get response :type) "text/html; charset=utf-8")
+                           "\r\n" (or (plist-get response :headers) "")
+                           (format "Content-Length: %d\r\nConnection: close\r\n\r\n"
+                                   (length body))
+                           (if-let* ((hold (plist-get response :hold)))
+                               (substring body 0 hold)
+                             body)))
+                  (unless (plist-get response :hold)
+                    (process-send-eof client))))))
+          :log (lambda (server client _message)
+                 (process-put client :server server)
+                 (process-put server :clients (cons client (process-get server :clients)))))))
+    (process-put server :routes routes)
+    server))
+
+(defun portal-linux-web--stop (server)
+  "End SERVER and its connections."
+  (mapc #'delete-process (process-get server :clients))
+  (delete-process server))
+
+(defun portal-linux-web--address (server &optional path)
+  "The URL of PATH, or of nothing, on SERVER."
+  (format "http://127.0.0.1:%d%s" (process-contact server :service) (or path "")))
+
+(defun portal-linux-web--opened ()
+  "The URLs the desktop was asked to open so far, from PORTAL_TEST_BROWSER's file."
+  (let ((file (getenv "PORTAL_TEST_BROWSER")))
+    (and file (file-exists-p file)
+         (with-temp-buffer
+           (insert-file-contents file)
+           (split-string (buffer-string) "\n" t)))))
+
+(defun portal-linux-web--link-point (window x y)
+  "The point X, Y of WINDOW's page, in CSS pixels, on the desktop, as (X Y)."
+  (pcase-let ((`(,left ,top . ,_) (portal-linux-gui--box window))
+              (scale (portal-linux-gui--scale)))
+    (list (+ (/ left scale) x) (+ (/ top scale) y))))
+
+(defun portal-linux-web--click (window x y)
+  "Click the point X, Y of WINDOW's page, in CSS pixels, with the desktop's pointer."
+  (pcase-let ((`(,px ,py) (portal-linux-web--link-point window x y)))
+    (portal-linux-gui--point 'move px py 'click)))
+
+(defconst portal-linux-web--app
+  "<!doctype html><meta charset=utf-8><title>{}</title>
+<style>
+html{background:rgba(255,0,0,var(--portal-view-opacity,1))}
+body{margin:0}
+a{position:fixed;left:40px;font-size:30px;line-height:40px}
+#file{top:20px} #away{top:100px} #window{top:180px}
+iframe{position:fixed;left:40px;top:260px;width:300px;height:80px;border:0}
+</style>
+<a id=file href=\"%s\">A file</a><a id=away href=\"%s\">Away</a>
+<a id=window href=\"%s\" target=_blank>A window</a>
+<iframe src=\"%s\"></iframe>
+<script>
+const state = {received: []};
+window.portalBridge.receive = (message) => {
+  state.received.push(message.word);
+  if (message.go) location = message.go;
+  return 'ok';
+};
+portalBridge.postMessage({type: 'hello', word: 'hi', nested: {list: [1, 2]}});
+setInterval(() => {
+  state.opacity = getComputedStyle(document.documentElement).getPropertyValue('--portal-view-opacity');
+  document.title = JSON.stringify(state);
+}, 100);
+</script>"
+  "A hosted app's page, with a link to a file, one to another site, one to
+a window and a frame of another site, each a format argument.")
+
+(defconst portal-linux-web--frame
+  "<!doctype html><title>frame</title><p>A frame<script>
+// Neither reaches the bridge: the frame is of another site.
+try { top.portalBridge.postMessage({type: 'frame'}); } catch (error) {}
+try { window.webkit.messageHandlers.portal.postMessage(['{\"type\":\"frame\"}', 'frame']); } catch (error) {}
+try { window.portalBridge.postMessage({type: 'frame'}); } catch (error) {}
+</script>"
+  "A frame of another site in the hosted app's page.")
+
+(ert-deftest portal-linux-gui-web-hosted-page-talks-over-the-bridge-and-keeps-to-its-site ()
+  :tags '(:gui)
+  "A hosted app posts and receives over the bridge, its frames do not, and
+it keeps to its own site: a link to a file goes to Emacs, other sites to
+the browser, whether a link the user clicked or its script goes there."
+  (skip-unless (getenv "PORTAL_TEST_BROWSER"))
+  (portal-linux-web--with
+    (let* ((other (portal-linux-web--serve
+                   `(("/frame.html" . ,portal-linux-web--frame)
+                     ("/away.html" . "<title>away</title>")
+                     ("/moved.html" . "<title>moved</title>"))))
+           (file (portal-linux-web--file "notes.txt" "Notes"))
+           (app nil)
+           (messages nil)
+           (portal-web-bridge-function (lambda (message) (push message messages))))
+      (unwind-protect
+          (progn
+            (setq app (portal-linux-web--serve nil))
+            (process-put app :routes
+                         `(("/app.html" . ,(format portal-linux-web--app file
+                                                   (portal-linux-web--address other "/away.html")
+                                                   (portal-linux-web--address app "/window.html")
+                                                   (portal-linux-web--address other "/frame.html")))
+                           ("/window.html" . "<title>window</title>")))
+            (let* ((target (portal-linux-web--open
+                            (portal-linux-web--address app "/app.html") '(:hosted t)))
+                   (window (selected-window))
+                   (url (portal-linux-gui--get :url target)))
+              ;; The app's message, as it posted it, and no frame's.
+              (portal-linux-gui--wait (lambda () messages))
+              (portal-linux-gui--wait
+               (lambda () (member "/frame.html" (process-get other :requests))))
+              (portal-linux-gui--pause 0.5)
+              (should (equal messages '((:type "hello" :word "hi" :nested (:list [1 2])))))
+              ;; Emacs's message reaches the app's receive.
+              (portal-web-send '(:word "back"))
+              (portal-linux-web--wait-for target :received
+                                          (lambda (received) (member "back" received)))
+              ;; A link to a file is Emacs's to visit.
+              (setq unread-command-events nil)
+              (portal-linux-web--click window 60 40)
+              (portal-linux-gui--wait
+               (lambda () (member `(portal-web-follow (,target ,file)) unread-command-events)))
+              (setq unread-command-events nil)
+              ;; A link to another site opens in the browser, and the app stays.
+              (portal-linux-web--click window 60 120)
+              (portal-linux-gui--wait
+               (lambda () (member (portal-linux-web--address other "/away.html")
+                                  (portal-linux-web--opened))))
+              ;; So does its script's move there, found as the response comes.
+              (portal-web-send `(:word "go" :go ,(portal-linux-web--address other "/moved.html")))
+              (portal-linux-gui--wait
+               (lambda () (member (portal-linux-web--address other "/moved.html")
+                                  (portal-linux-web--opened))))
+              (portal-linux-gui--pause 0.3)
+              (should (equal (portal-linux-gui--get :url target) url))
+              (should-not (portal-linux-gui--get :error target))
+              ;; The frame of another site loaded in its frame, not the browser.
+              (should-not (cl-find-if (lambda (url) (string-search "frame" url))
+                                      (portal-linux-web--opened)))))
+        (portal-linux-web--stop other)
+        (when app (portal-linux-web--stop app))))))
+
+(ert-deftest portal-linux-gui-web-hosted-page-shows-through-at-its-opacity ()
+  :tags '(:gui)
+  "A see-through hosted app draws no backing, and learns its opacity, which
+its own background takes: Emacs's pane shows through it."
+  (portal-linux-web--with
+    (let* ((app (portal-linux-web--serve
+                 `(("/app.html" . ,(format portal-linux-web--app "#" "#" "#" "about:blank")))))
+           (target (portal-linux-web--open (portal-linux-web--address app "/app.html")
+                                           '(:hosted t :opacity 0.5)))
+           (window (selected-window)))
+      (unwind-protect
+          (cl-flet ((middle ()
+                      (pcase-let ((`(,left ,top ,right ,bottom) (portal-linux-gui--box window)))
+                        (portal-linux-gui--pixel (portal-linux-gui--screen)
+                                                 (/ (+ left right) 2) (- bottom 40)))))
+            (portal-linux-web--wait-for target :opacity (lambda (value) (equal value "0.500")))
+            (should-not (portal-linux-gui--get :backing target))
+            ;; Half the page's red over the pane's green.
+            (portal-linux-gui--pause 0.3)
+            (pcase-let ((`(,red ,green ,blue) (middle)))
+              (ert-info ((format "Seen %s %s %s" red green blue))
+                (should (< 100 red 160))
+                (should (< 100 green 160))
+                (should (< blue 20))))
+            ;; Opaque again: the backing and no property, the red its own.
+            (portal--web-opacity 1)
+            (portal-linux-web--wait-for target :opacity (lambda (value) (equal value "")))
+            (should (portal-linux-gui--get :backing target))
+            (portal-linux-gui--pause 0.3)
+            (pcase-let ((`(,red ,green ,blue) (middle)))
+              (ert-info ((format "Seen %s %s %s" red green blue))
+                (should (> red 240))
+                (should (< green 20))
+                (should (< blue 20)))))
+        (portal-linux-web--stop app)))))
+
+(defconst portal-linux-web--words
+  "<!doctype html><meta charset=utf-8><title>{}</title>
+<style>p{font-size:30px;margin:10px 40px}</style>
+<p>An apple a day.<p>Apples and pears.<p>The last APPLE.
+<script>
+setInterval(() => {
+  const selection = getSelection();
+  const range = selection.rangeCount && selection.getRangeAt(0);
+  document.title = JSON.stringify({
+    selected: selection.toString(),
+    paragraph: range ? [...document.querySelectorAll('p')].indexOf(
+      range.startContainer.parentElement) : -1,
+    dark: matchMedia('(prefers-color-scheme: dark)').matches,
+    width: innerWidth,
+  });
+}, 100);
+</script>"
+  "A page with apples to find, which says what is selected, the appearance
+it sees and its width.")
+
+(defun portal-linux-web--find (target text &optional backward case-sensitive)
+  "Find TEXT in TARGET's page, and return its found record's arguments."
+  (let* ((found nil)
+         (portal-view-record-handlers
+          (cons (cons "found" (lambda (&rest arguments) (setq found arguments)))
+                portal-view-record-handlers)))
+    (portal--web-find target text backward case-sensitive)
+    (portal-linux-gui--wait (lambda () found))
+    found))
+
+(ert-deftest portal-linux-gui-web-page-finds-and-counts-its-matches ()
+  :tags '(:gui)
+  "Finding selects the next match, wrapping, counts them all, and cannot
+say which of them is selected."
+  (portal-linux-web--with
+    (let ((target (portal-linux-web--open (portal-linux-web--file "words.html"
+                                                                  portal-linux-web--words))))
+      (portal-linux-web--wait-for target :paragraph #'numberp)
+      ;; Three matches, ignoring case; the index unknown.
+      (pcase-let ((`(,_ ,found ,index ,count ,_ ,wrapped) (portal-linux-web--find target "apple")))
+        (should (equal (list found index count wrapped) '("1" "0" "3" "-1"))))
+      (portal-linux-web--wait-for target :paragraph (lambda (paragraph) (eql paragraph 0)))
+      (should (equal (downcase (plist-get (portal-linux-web--seen target) :selected)) "apple"))
+      ;; The next, from the selection, and around the end to the first.
+      (portal-linux-web--find target "apple")
+      (portal-linux-web--wait-for target :paragraph (lambda (paragraph) (eql paragraph 1)))
+      (portal-linux-web--find target "apple")
+      (portal-linux-web--wait-for target :paragraph (lambda (paragraph) (eql paragraph 2)))
+      (portal-linux-web--find target "apple")
+      (portal-linux-web--wait-for target :paragraph (lambda (paragraph) (eql paragraph 0)))
+      ;; Backward, around the start to the last.
+      (portal-linux-web--find target "apple" t)
+      (portal-linux-web--wait-for target :paragraph (lambda (paragraph) (eql paragraph 2)))
+      ;; None of what is not there; with case, one match.
+      (pcase-let ((`(,_ ,found ,_ ,count . ,_) (portal-linux-web--find target "banana")))
+        (should (equal (list found count) '("0" "0"))))
+      (pcase-let ((`(,_ ,found ,_ ,count . ,_) (portal-linux-web--find target "APPLE" nil t)))
+        (should (equal (list found count) '("1" "1"))))
+      (portal-linux-web--wait-for target :selected (lambda (selected) (equal selected "APPLE")))
+      ;; Done finding, the selection stays for the next find.
+      (portal--web-find-done target)
+      (portal-linux-gui--pause 0.3)
+      (should (equal (plist-get (portal-linux-web--seen target) :selected) "APPLE")))))
+
+(ert-deftest portal-linux-gui-web-page-finds-more-than-it-counts ()
+  :tags '(:gui)
+  "Past the most a page counts, finding says there are more."
+  (portal-linux-web--with
+    (let ((target (portal-linux-web--open
+                   (portal-linux-web--file
+                    "many.html"
+                    (concat "<!doctype html><title>many</title><p>"
+                            (mapconcat #'identity (make-list 1200 "pear") " "))))))
+      (pcase-let ((`(,_ ,found ,_ ,count . ,_) (portal-linux-web--find target "pear")))
+        (should (equal found "1"))
+        (should (= (string-to-number count) (1+ portal-web-find-max)))))))
+
+(ert-deftest portal-linux-gui-web-page-shows-its-zoom-and-the-appearance ()
+  :tags '(:gui)
+  "A page lays itself out again at its site's zoom, and sees the appearance
+set last, which is every page's."
+  (portal-linux-web--with
+    (let ((target (portal-linux-web--open (portal-linux-web--file "words.html"
+                                                                  portal-linux-web--words)))
+          (appearance portal-web-appearance))
+      (unwind-protect
+          (progn
+            (portal-linux-web--wait-for target :width #'numberp)
+            (let ((width (plist-get (portal-linux-web--seen target) :width)))
+              ;; A file's page has no host: its site is "".
+              (portal--web-zoom "" 200)
+              (should (eql (portal-linux-gui--get :zoom target) 200))
+              (portal-linux-web--wait-for target :width
+                                          (lambda (now) (and now (<= (abs (- (* 2 now) width)) 2))))
+              (portal--web-zoom "" 100)
+              (portal-linux-web--wait-for target :width (lambda (now) (eql now width))))
+            (setq portal-web-appearance 'dark)
+            (portal-linux-web--wait-for target :dark (lambda (dark) (eq dark t)))
+            (should (eq (portal-linux-gui--get :dark target) t))
+            (setq portal-web-appearance 'light)
+            (portal-linux-web--wait-for target :dark (lambda (dark) (eq dark :false)))
+            (should-not (portal-linux-gui--get :dark target))
+            ;; A new page starts in it.
+            (setq portal-web-appearance 'dark)
+            (let ((second (portal-linux-web--open (portal-linux-web--file
+                                                   "second.html" portal-linux-web--words))))
+              (portal-linux-web--wait-for second :dark (lambda (dark) (eq dark t)))))
+        (setq portal-web-appearance appearance)
+        (portal--web-zoom "" 100)))))
+
+(defun portal-linux-web--run (type)
+  "Run the queued event of TYPE, once one is queued, as the command loop would."
+  (portal-linux-gui--wait (lambda () (assq type unread-command-events)))
+  (let ((event (assq type unread-command-events)))
+    (setq unread-command-events (delq event unread-command-events))
+    (funcall (lookup-key global-map (vector type)) event)))
+
+(ert-deftest portal-linux-gui-web-windows-open-in-their-own-buffers-and-close-themselves ()
+  :tags '(:gui)
+  "A page's window, by a link to target=_blank or by window.open, is a web
+view of its own with its opener, which may close itself; WebKit's
+processes end with the last of them."
+  (portal-linux-web--with
+    (let ((display-buffer-alist nil)
+          (opener-url
+           (portal-linux-web--file
+            "opener.html"
+            "<!doctype html><title>Opener</title>
+<style>a{position:fixed;left:40px;font-size:30px;line-height:40px}#tab{top:20px}#popup{top:100px}</style>
+<a id=tab href=tab.html target=_blank>Tab</a>
+<a id=popup href=# onclick=\"window.open('popup.html', 'signin', 'width=400,height=500'); return false\">Popup</a>
+<script>addEventListener('message', (e) => { document.title = 'Opener heard ' + e.data; });</script>")))
+      (portal-linux-web--file "tab.html" "<title>Tab</title><p>A new tab")
+      (portal-linux-web--file
+       "popup.html"
+       "<title>Popup</title>
+<style>a{position:fixed;left:40px;top:20px;font-size:30px;line-height:40px}</style>
+<a href=# onclick=\"window.close(); return false\">Close</a><script>
+document.title = window.opener ? 'Popup with opener' : 'Popup without opener';
+if (window.opener) window.opener.postMessage('hello', '*');
+</script>")
+      (let* ((opener (portal-linux-web--open opener-url))
+             (buffer (current-buffer)))
+        (cl-flet ((open-window (y)
+                    ;; Clicked in the opener, alone in the frame; the
+                    ;; window's buffer is shown beside it, and then alone.
+                    (delete-other-windows)
+                    (switch-to-buffer buffer)
+                    (portal-linux-gui--wait (lambda () (portal-linux-gui--get :showing opener)))
+                    (portal-linux-web--click (selected-window) 60 y)
+                    (portal-linux-web--run 'portal-web-opened)
+                    (should-not (eq (current-buffer) buffer))
+                    (should (eq major-mode 'portal-web-mode))
+                    (delete-other-windows)
+                    (current-buffer)))
+          ;; A link to target=_blank: a buffer of its own, named after its page.
+          (let* ((tab (open-window 40))
+                 (target (buffer-local-value 'portal-view--target tab)))
+            (portal-linux-gui--wait (lambda () (equal (portal-linux-gui--get :title target) "Tab")))
+            (portal-linux-gui--wait (lambda () (equal (buffer-name tab) "*portal: tab.html*")))
+            ;; Closing it from Emacs leaves the process it shares with its
+            ;; opener alone.
+            (kill-buffer tab)
+            (portal-linux-gui--pause 0.5)
+            (should-not (portal-linux-gui--get :terminated opener)))
+          ;; window.open: the window has its opener, which hears from it.
+          (let* ((popup (open-window 120))
+                 (target (buffer-local-value 'portal-view--target popup)))
+            (portal-linux-gui--wait
+             (lambda () (equal (portal-linux-gui--get :title target) "Popup with opener")))
+            (portal-linux-gui--wait
+             (lambda () (equal (portal-linux-gui--get :title opener) "Opener heard hello")))
+            ;; It closes itself, and its buffer goes.
+            (portal-linux-gui--wait (lambda () (portal-linux-gui--get :showing target)))
+            (portal-linux-web--click (selected-window) 60 40)
+            (portal-linux-web--run 'portal-web-closed)
+            (should-not (buffer-live-p popup))
+            (should-not (portal--inspect target)))
+          ;; The opener lives on, and its process ends with it.
+          (should-not (portal-linux-gui--get :terminated opener))
+          (kill-buffer buffer)
+          (portal-linux-gui--wait
+           (lambda () (null (portal-linux-web--processes "WPEWebProcess")))))))))
+
+(ert-deftest portal-linux-gui-web-window-asked-while-emacs-waits-on-webkit ()
+  :tags '(:gui)
+  "WebKit's thread waits on Emacs's for a window, which may be waiting on
+WebKit's, opening or closing another view: the window is then refused,
+and neither waits for ever."
+  (portal-linux-web--with
+    (let* ((display-buffer-alist nil)
+           (target (portal-linux-web--open
+                    (portal-linux-web--file
+                     "opener.html"
+                     "<!doctype html><title>{}</title>
+<style>a{position:fixed;left:0;top:0;width:100%;height:100%;font-size:30px}</style>
+<a href=# onclick=\"setTimeout(() => { state.asked++;
+ if (window.open('about:blank', '_blank')) state.opened++; else state.refused++; }, 300);
+ return false\">Open</a>
+<script>const state = {asked: 0, opened: 0, refused: 0};
+setInterval(() => { document.title = JSON.stringify(state); }, 50);</script>")))
+           (window (selected-window))
+           (clicks 12))
+      (portal-linux-gui--wait (lambda () (portal-linux-web--seen target)))
+      (dotimes (_ clicks)
+        (portal-linux-web--click window 200 200)
+        ;; The click reaches the page, which asks for its window 300 ms
+        ;; later, while Emacs's thread does nothing but wait on WebKit's,
+        ;; again and again: only such a wait can answer it.
+        (portal-linux-gui--pause 0.1)
+        (let ((deadline (+ (float-time) 0.5)))
+          (while (< (float-time) deadline)
+            (portal--close (portal--open "web" nil))))
+        (portal-linux-gui--pause 0.1))
+      (portal-linux-web--wait-for target :asked (lambda (asked) (eql asked clicks)))
+      (let ((seen (portal-linux-web--seen target)))
+        (message "Windows opened %s, refused %s" (plist-get seen :opened) (plist-get seen :refused))
+        (should (= (+ (plist-get seen :opened) (plist-get seen :refused)) clicks)))
+      ;; Each window opened is a view Emacs hears of.
+      (while (assq 'portal-web-opened unread-command-events)
+        (portal-linux-web--run 'portal-web-opened))
+      (should (= (1- (length (portal-view-buffers 'web)))
+                 (plist-get (portal-linux-web--seen target) :opened))))))
+
+(ert-deftest portal-linux-gui-web-page-downloads-where-emacs-says ()
+  :tags '(:gui)
+  "A link to download, and a response the server marks as an attachment,
+download into the directory Lisp chose, each under a new name; one still
+running when its page closes is cancelled, and leaves no file."
+  (portal-linux-web--with
+    (let* ((directory (make-temp-file "portal-linux-web-downloads-" t))
+           (portal-web-download-directory directory)
+           (server (portal-linux-web--serve
+                    `(("/page.html" . "<!doctype html><title>links</title>
+<style>a{position:fixed;left:40px;font-size:30px;line-height:40px}#one{top:20px}#two{top:100px}#slow{top:180px}</style>
+<a id=one href=/one.txt download=first.txt>One</a>
+<a id=two href=/two.bin>Two</a>
+<a id=slow href=/slow.bin>Slow</a>")
+                      ("/one.txt" :type "text/plain" :body "First")
+                      ("/two.bin" :type "text/plain"
+                       :headers "Content-Disposition: attachment; filename=\"second.txt\"\r\n"
+                       :body "Second")
+                      ("/slow.bin" :type "application/octet-stream" :body ,(make-string 200000 ?x)
+                       :hold 1000))))
+           (said nil))
+      (unwind-protect
+          (cl-letf* ((message (symbol-function 'message))
+                     ((symbol-function 'message)
+                      (lambda (format &rest arguments)
+                        (when format (push (apply #'format-message format arguments) said))
+                        (apply message format arguments))))
+            (portal--web-download-directory directory)
+            (let* ((target (portal-linux-web--open (portal-linux-web--address server "/page.html")))
+                   (window (selected-window))
+                   (url (portal-linux-gui--get :url target)))
+              (cl-flet ((saved (name text)
+                          (let ((file (expand-file-name name directory)))
+                            (portal-linux-gui--wait
+                             (lambda () (and (file-exists-p file)
+                                             (equal (with-temp-buffer
+                                                      (insert-file-contents file)
+                                                      (buffer-string))
+                                                    text))))
+                            (portal-linux-gui--wait
+                             (lambda () (member (format "Downloaded %s" (abbreviate-file-name file))
+                                                said))))))
+                (portal-linux-web--click window 60 40)
+                (saved "first.txt" "First")
+                (portal-linux-web--click window 60 120)
+                (saved "second.txt" "Second")
+                ;; The same again: a new name.
+                (portal-linux-web--click window 60 40)
+                (saved "first (1).txt" "First"))
+              ;; The page stayed where it was.
+              (should (equal (portal-linux-gui--get :url target) url))
+              ;; One that never ends, cancelled with its page.
+              (portal-linux-web--click window 60 200)
+              (portal-linux-gui--wait
+               (lambda () (member (format "Downloading %s..."
+                                          (abbreviate-file-name
+                                           (expand-file-name "slow.bin" directory)))
+                                  said)))
+              (portal-linux-gui--pause 0.5)
+              (kill-buffer (window-buffer window))
+              (portal-linux-gui--pause 1)
+              (should (equal (sort (directory-files directory nil "\\`[^.]") #'string<)
+                             '("first (1).txt" "first.txt" "second.txt")))))
+        (portal-linux-web--stop server)
+        (delete-directory directory t)))))
+
+(ert-deftest portal-linux-gui-web-page-says-what-linux-lacks ()
+  :tags '(:gui)
+  "Printing fails, saying so; a page's camera and microphone are refused,
+there being no question to ask on Linux yet; a message for a page that
+cannot receive it fails as it is sent."
+  (portal-linux-web--with
+    (let ((target (portal-linux-web--open
+                   (portal-linux-web--file
+                    "media.html"
+                    "<!doctype html><title>asking</title><script>
+if (!navigator.mediaDevices) document.title = 'no media';
+else navigator.mediaDevices.getUserMedia({audio: true})
+  .then(() => { document.title = 'granted'; }, (error) => { document.title = error.name; });
+</script>"))))
+      (should (string-match-p "cannot print a page on Linux: WPE WebKit"
+                              (cadr (should-error (portal--web-print target nil)))))
+      (should (string-match-p "cannot print a page on Linux"
+                              (cadr (should-error (portal--web-print target "/tmp/page.pdf")))))
+      (portal-linux-gui--wait
+       (lambda () (not (member (portal-linux-gui--get :title target) '(nil "asking")))))
+      (let ((title (portal-linux-gui--get :title target)))
+        (when (equal title "no media")
+          (ert-skip "This WPE WebKit has no getUserMedia"))
+        (should (equal title "NotAllowedError")))
+      (should (string-match-p "not a hosted app"
+                              (cadr (should-error (portal--web-send target "{}"))))))))
 
 ;;; Memory frames
 

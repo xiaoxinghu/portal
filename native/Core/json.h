@@ -20,6 +20,11 @@ bool portal_json_member(portal_string object, const char *name, portal_string *v
    array, is malformed before the element, or is shorter. */
 bool portal_json_element(portal_string array, size_t index, portal_string *value);
 
+/* Whether TEXT is one JSON object and nothing else but whitespace, its
+   nesting and strings well formed.  Numbers and literals are checked
+   only as far as their characters go, as the readers below check them. */
+bool portal_json_object(portal_string text);
+
 /* Whether VALUE, a span such as portal_json_member sets, is the JSON string
    whose contents are LITERAL, written without escapes. */
 bool portal_json_is(portal_string value, const char *literal);

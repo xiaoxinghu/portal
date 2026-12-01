@@ -79,6 +79,15 @@ static const char *skip(const char *at, const char *end, int depth)
     }
 }
 
+bool portal_json_object(portal_string text)
+{
+    const char *end = text.data + text.length;
+    const char *at = blank(text.data, end);
+    if (at == end || *at != '{' || !(at = skip(at, end, 1)))
+        return false;
+    return blank(at, end) == end;
+}
+
 bool portal_json_member(portal_string object, const char *name, portal_string *value)
 {
     const char *end = object.data + object.length;

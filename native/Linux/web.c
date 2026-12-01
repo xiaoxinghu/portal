@@ -19,7 +19,27 @@
    or collecting.  Every call into WebKit goes to that thread (on_webkit),
    and what WebKit tells Portal comes back to Emacs's main thread through
    GLib's default context (on_main).  Two calls wait for WebKit's thread:
-   making a page and ending one.  WebKit's thread never waits for Emacs's.
+   making a page and ending one.  WebKit's thread waits for Emacs's only
+   when a page asks for a window, which WebKit wants at once
+   (web_create_window): while it waits, Emacs's thread refuses the window
+   rather than wait for WebKit's itself (on_webkit_wait).  The four other
+   questions the core answers, where a page may go, what to do with a
+   response, where a download goes, and whether a page may use the camera
+   or microphone, WebKit lets Portal answer later: each crosses to Emacs's
+   thread, and its answer back.
+
+   What a page is told and asked.  A hosted app's page gets the bridge,
+   window.portalBridge, whose messages a script in a world of its own, in
+   the top frame only, passes on: WPE WebKit does not say which frame
+   posted a message, and no other frame can reach that world (bridge_*).
+   The core's links script runs in another world of its own.  Navigations
+   are asked about as WebKit decides on them; WebKit does not say whether
+   one is the main frame's, so a link the user clicks counts as the main
+   frame's, and the main frame's is asked about again as its response
+   comes, which WebKit does say (web_decide).  Finding counts
+   the matches but cannot say which is selected: WebKit's own index is not
+   given out.  The appearance is the process's, WebKit's dark mode, not a
+   page's: every page shows the one set last.  WPE WebKit has no printing.
 
    Input.  A key comes from the view's widget (input.c) with the text the
    input method committed for it, which an input method context of the
@@ -39,6 +59,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <wpe/webkit.h>
+#include <glib/gstdio.h>
 #include <wpe/wpe-platform.h>
 
 #include "web.h"
@@ -60,6 +81,21 @@ static struct {
     const struct portal_wayland *wayland;
     /* Pages draw in memory, as decided at the first (webkit_start). */
     bool memory;
+    /* Under LOCK, with DONE signalled at each change: the window a page
+       asked for that Emacs's thread has not answered (web_create_window),
+       and the calls Emacs's thread waits on (on_webkit_wait). */
+    GMutex lock;
+    GCond done;
+    struct window_request *asking;
+    /* WebKit's thread's: each page by its serial, for answers that come
+       after a page may have gone. */
+    GHashTable *pages;
+    /* The main thread's: the appearance set last, which every page shows,
+       and whether that is dark now. */
+    portal_appearance appearance;
+    bool dark;
+    /* The core's links script, as a hosted page starts it. */
+    char *links;
 } webkit;
 
 /* Calls between threads. */
@@ -91,8 +127,6 @@ static void on_webkit(GSourceFunc call, gpointer data, GDestroyNotify free_data)
 struct waited {
     GSourceFunc call;
     gpointer data;
-    GMutex lock;
-    GCond done_cond;
     bool done;
 };
 
@@ -100,27 +134,59 @@ static gboolean waited_run(gpointer data)
 {
     struct waited *waited = data;
     waited->call(waited->data);
-    g_mutex_lock(&waited->lock);
+    g_mutex_lock(&webkit.lock);
     waited->done = true;
-    g_cond_signal(&waited->done_cond);
-    g_mutex_unlock(&waited->lock);
+    g_cond_broadcast(&webkit.done);
+    g_mutex_unlock(&webkit.lock);
     return G_SOURCE_REMOVE;
 }
 
+/* A page's request for a window, which WebKit's thread waits on while
+   Emacs's answers it (web_create_window): referenced by both. */
+struct window_request {
+    uint64_t serial; /* The opener's. */
+    char *url;
+    bool answered;            /* Under webkit.lock. */
+    struct page *page;        /* The window's, once answered, or NULL. */
+    struct portal_view *view; /* Emacs's thread's: the window's view, while it makes it. */
+};
+
+static void window_request_clear(gpointer data)
+{
+    g_free(((struct window_request *) data)->url);
+}
+
+static void window_request_release(gpointer data)
+{
+    g_atomic_rc_box_release_full(data, window_request_clear);
+}
+
+/* Answer the window request waiting, under webkit.lock: with PAGE, or with
+   none. */
+static void window_answer(struct window_request *asked, struct page *page)
+{
+    asked->answered = true;
+    asked->page = page;
+    if (webkit.asking == asked)
+        webkit.asking = NULL;
+    g_cond_broadcast(&webkit.done);
+}
+
 /* Run CALL with DATA on WebKit's thread and wait for it to return: only
-   from Emacs's main thread, which WebKit's never waits for. */
+   from Emacs's main thread.  WebKit's thread may be waiting for this one,
+   for a window a page asked for: that page gets none, rather than both
+   threads waiting for ever. */
 static void on_webkit_wait(GSourceFunc call, gpointer data)
 {
     struct waited waited = {.call = call, .data = data};
-    g_mutex_init(&waited.lock);
-    g_cond_init(&waited.done_cond);
     run_on(NULL, webkit.context, waited_run, &waited, NULL);
-    g_mutex_lock(&waited.lock);
-    while (!waited.done)
-        g_cond_wait(&waited.done_cond, &waited.lock);
-    g_mutex_unlock(&waited.lock);
-    g_mutex_clear(&waited.lock);
-    g_cond_clear(&waited.done_cond);
+    g_mutex_lock(&webkit.lock);
+    while (!waited.done) {
+        if (webkit.asking)
+            window_answer(webkit.asking, NULL);
+        g_cond_wait(&webkit.done, &webkit.lock);
+    }
+    g_mutex_unlock(&webkit.lock);
 }
 
 /* Run CALL with DATA on Emacs's main thread, from GLib's default context,
@@ -232,7 +298,31 @@ struct page {
     /* The compositor took no DMABUF of the page's: it shows nothing. */
     atomic_bool unshowable;
     atomic_ullong rendered, memory_frames;
+
+    /* Set when it is made: a hosted app's page, with the bridge and the
+       links script. */
+    bool hosted;
+    /* WebKit's thread's, given to each web view it makes for the page: the
+       zoom, the opacity and its script, and the URL of the document the
+       main frame committed last, which the bridge's messages come from. */
+    double zoom, opacity;
+    WebKitUserScript *opacity_script;
+    char *document;
+    /* WebKit's thread's: its downloads running; and finding, the finds
+       waiting their turn, the one running, and the finding they belong to,
+       which each commit and each end of finding starts anew. */
+    GList *downloads;
+    GQueue finds;
+    struct find *finding_now;
+    uint64_t finding;
+    /* WebKit's thread's: the pages that share this one's web process, a
+       page and the windows it opened, counted; the last ends it. */
+    unsigned *family;
+    /* The main thread's copies, for describe. */
+    double zoom_shown, opacity_shown;
 };
+
+static void finding_anew(struct page *page, bool lost);
 
 /* What a frame taken holds: references to WebKit's buffer and view, given
    back on WebKit's thread. */
@@ -620,6 +710,7 @@ static gboolean webkit_make(gpointer data)
     }
     wpe_display_set_primary(display);
     webkit.display = display;
+    webkit.pages = g_hash_table_new(g_int64_hash, g_int64_equal);
     return G_SOURCE_REMOVE;
 }
 
@@ -887,6 +978,8 @@ static void web_terminated(WebKitWebView *web, WebKitWebProcessTerminationReason
 {
     (void) web;
     ((struct page *) data)->provisional = false;
+    /* Finds waiting on the page get no answer. */
+    finding_anew(data, true);
     tell(data, NEWS_ENDED,
          reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT
              ? "The page's web process stopped: it used too much memory."
@@ -898,10 +991,15 @@ static void web_load_changed(WebKitWebView *web, WebKitLoadEvent event, gpointer
 {
     struct page *page = data;
     const char *url = webkit_web_view_get_uri(web);
-    if (event == WEBKIT_LOAD_STARTED)
+    if (event == WEBKIT_LOAD_STARTED) {
         page->provisional = true;
-    else if (event == WEBKIT_LOAD_COMMITTED)
+    } else if (event == WEBKIT_LOAD_COMMITTED) {
         page->provisional = false;
+        g_free(page->document);
+        page->document = g_strdup(url);
+        /* A find never runs on a page it was not asked of. */
+        finding_anew(page, true);
+    }
     if (event == WEBKIT_LOAD_STARTED)
         tell(data, NEWS_LOADING, NULL, url);
     else if (event == WEBKIT_LOAD_COMMITTED)
@@ -943,6 +1041,831 @@ static void web_title(GObject *web, GParamSpec *property, gpointer data)
 {
     (void) property;
     tell(data, NEWS_TITLE, webkit_web_view_get_title(WEBKIT_WEB_VIEW(web)), NULL);
+}
+
+/* A view's target, for a call into the core. */
+static portal_string target_of(const struct portal_view *view)
+{
+    return (portal_string) {view->target, view->target_length};
+}
+
+static portal_string borrowed(const char *text)
+{
+    return (portal_string) {text ? text : "", text ? strlen(text) : 0};
+}
+
+/* The page of SERIAL on WebKit's thread, or NULL once it has gone. */
+static struct page *page_on_webkit(uint64_t serial)
+{
+    return g_hash_table_lookup(webkit.pages, &serial);
+}
+
+/* The bridge.  A hosted app's page posts with portalBridge.postMessage,
+   which hands the message, as JSON text, to a script in a world of its
+   own, in the top frame only, by an event on the document: no other
+   frame's script can reach that world, so a message the native handler
+   gets is the main frame's.  The script checks that it is a JSON object,
+   with its own JSON, which the page cannot replace, and posts it with its
+   type. */
+static const char bridge_script[] =
+    "window.portalBridge = {"
+    "  postMessage: (message) => document.dispatchEvent("
+    "    new CustomEvent('portal-bridge-message', {detail: JSON.stringify(message)})),"
+    "};";
+static const char bridge_relay[] =
+    "document.addEventListener('portal-bridge-message', (event) => {"
+    "  let value;"
+    "  try { value = JSON.parse(event.detail); } catch (error) { return; }"
+    "  if (!value || typeof value !== 'object' || Array.isArray(value)) return;"
+    "  window.webkit.messageHandlers.portal.postMessage("
+    "    [JSON.stringify(value), typeof value.type === 'string' ? value.type : '']);"
+    "});";
+
+struct message {
+    uint64_t serial;
+    char *json, *type, *url;
+};
+
+static void message_free(gpointer data)
+{
+    struct message *message = data;
+    g_free(message->json);
+    g_free(message->type);
+    g_free(message->url);
+    g_free(message);
+}
+
+static gboolean message_on_main(gpointer data)
+{
+    struct message *message = data;
+    struct portal_view *view = host->view_find(message->serial);
+    if (view)
+        host->posted(target_of(view), (portal_sender) {true, borrowed(message->url)},
+                     borrowed(message->type), borrowed(message->json));
+    return G_SOURCE_REMOVE;
+}
+
+static char *item_string(JSCValue *array, guint index)
+{
+    JSCValue *item = jsc_value_object_get_property_at_index(array, index);
+    char *text = jsc_value_is_string(item) ? jsc_value_to_string(item) : NULL;
+    g_object_unref(item);
+    return text;
+}
+
+static void bridge_posted(WebKitUserContentManager *manager, JSCValue *value, gpointer data)
+{
+    (void) manager;
+    struct page *page = data;
+    if (!jsc_value_is_array(value))
+        return;
+    struct message *message = g_new0(struct message, 1);
+    message->serial = page->serial;
+    message->json = item_string(value, 0);
+    message->type = item_string(value, 1);
+    message->url = g_strdup(page->document);
+    if (!message->json || !message->type) {
+        message_free(message);
+        return;
+    }
+    on_main(message_on_main, message, message_free);
+}
+
+/* What portal_web_post sends, and the page's answer. */
+struct delivery {
+    uint64_t serial, token;
+    char *message;
+};
+
+static void delivery_free(gpointer data)
+{
+    struct delivery *delivery = data;
+    g_free(delivery->message);
+    g_free(delivery);
+}
+
+static gboolean delivery_on_main(gpointer data)
+{
+    struct delivery *delivery = data;
+    struct portal_view *view = host->view_find(delivery->serial);
+    if (view)
+        host->failed(target_of(view), delivery->token, borrowed(delivery->message));
+    return G_SOURCE_REMOVE;
+}
+
+static void delivered(GObject *web, GAsyncResult *result, gpointer data)
+{
+    struct delivery *delivery = data;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(web),
+                                                                           result, &error);
+    if (value)
+        g_object_unref(value);
+    if (!error) {
+        delivery_free(delivery);
+        return;
+    }
+    delivery->message = g_strdup(error->message);
+    g_error_free(error);
+    on_main(delivery_on_main, delivery, delivery_free);
+}
+
+struct posting {
+    struct page *page;
+    uint64_t token;
+    char *json;
+};
+
+static void posting_free(gpointer data)
+{
+    struct posting *posting = data;
+    g_free(posting->json);
+    g_free(posting);
+}
+
+static gboolean post_on_webkit(gpointer data)
+{
+    struct posting *posting = data;
+    struct page *page = posting->page;
+    struct delivery *delivery = g_new0(struct delivery, 1);
+    delivery->serial = page->serial;
+    delivery->token = posting->token;
+    if (!page->web) {
+        delivery->message = g_strdup("The page is gone");
+        on_main(delivery_on_main, delivery, delivery_free);
+        return G_SOURCE_REMOVE;
+    }
+    /* The message crosses as a string, and the page's own JSON reads it:
+       data, never script text. */
+    GVariantDict arguments;
+    g_variant_dict_init(&arguments, NULL);
+    g_variant_dict_insert(&arguments, "message", "s", posting->json);
+    webkit_web_view_call_async_javascript_function(
+        page->web, "return await window.portalBridge.receive(JSON.parse(message));", -1,
+        g_variant_dict_end(&arguments), NULL, NULL, NULL, delivered, delivery);
+    return G_SOURCE_REMOVE;
+}
+
+/* The links script, the core's: each click on a link to a local file in a
+   hosted app's main frame, which WebKit would not follow from the app
+   host's page, asked about as a navigation of the main frame. */
+
+struct followed {
+    uint64_t serial;
+    char *url;
+};
+
+static void followed_free(gpointer data)
+{
+    struct followed *followed = data;
+    g_free(followed->url);
+    g_free(followed);
+}
+
+static void page_load(struct page *page, const char *url);
+
+static gboolean follow_on_webkit(gpointer data)
+{
+    struct followed *followed = data;
+    struct page *page = page_on_webkit(followed->serial);
+    if (page)
+        page_load(page, followed->url);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean follow_on_main(gpointer data)
+{
+    struct followed *followed = data;
+    struct portal_view *view = host->view_find(followed->serial);
+    if (!view)
+        return G_SOURCE_REMOVE;
+    switch (host->navigating(target_of(view), borrowed(followed->url), true, false)) {
+    case PORTAL_NAVIGATION_ALLOW: {
+        /* The script cancelled the click, so an allowed link loads here. */
+        struct followed *again = g_new0(struct followed, 1);
+        *again = (struct followed) {followed->serial, g_strdup(followed->url)};
+        on_webkit(follow_on_webkit, again, followed_free);
+        break;
+    }
+    case PORTAL_NAVIGATION_EXTERNAL:
+        host->open_external(followed->url);
+        break;
+    default:
+        break;
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void link_followed(WebKitUserContentManager *manager, JSCValue *value, gpointer data)
+{
+    (void) manager;
+    struct page *page = data;
+    if (!jsc_value_is_string(value))
+        return;
+    struct followed *followed = g_new0(struct followed, 1);
+    followed->serial = page->serial;
+    followed->url = jsc_value_to_string(value);
+    on_main(follow_on_main, followed, followed_free);
+}
+
+/* Where a page may go, and what it does with a response: the core's
+   answers, asked for on Emacs's thread while WebKit waits on the decision. */
+
+/* The schemes WebKit loads itself; a link to any other, such as mailto:,
+   leaves the page whichever frame it is in. */
+static bool webkit_loads(const char *url)
+{
+    static const char *const schemes[] = {"http:", "https:", "file:", "data:", "about:", "blob:"};
+    for (size_t i = 0; i < G_N_ELEMENTS(schemes); i++)
+        if (!g_ascii_strncasecmp(url, schemes[i], strlen(schemes[i])))
+            return true;
+    return false;
+}
+
+struct decided {
+    uint64_t serial;
+    WebKitPolicyDecision *decision; /* WebKit's thread's reference. */
+    char *url;
+    bool response, main_frame, showable, attachment;
+    portal_navigation answer;
+    bool gone;
+};
+
+static void decided_free(gpointer data)
+{
+    struct decided *decided = data;
+    g_object_unref(decided->decision);
+    g_free(decided->url);
+    g_free(decided);
+}
+
+static gboolean decided_on_webkit(gpointer data)
+{
+    struct decided *decided = data;
+    if (decided->gone) {
+        webkit_policy_decision_ignore(decided->decision);
+        return G_SOURCE_REMOVE;
+    }
+    switch (decided->answer) {
+    case PORTAL_NAVIGATION_ALLOW:
+        webkit_policy_decision_use(decided->decision);
+        break;
+    case PORTAL_NAVIGATION_DOWNLOAD:
+        webkit_policy_decision_download(decided->decision);
+        break;
+    default:
+        webkit_policy_decision_ignore(decided->decision);
+        break;
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean decide_on_main(gpointer data)
+{
+    struct decided *decided = data;
+    struct portal_view *view = host->view_find(decided->serial);
+    if (!view) {
+        decided->gone = true;
+    } else {
+        portal_string target = target_of(view), url = borrowed(decided->url);
+        decided->answer = !decided->response || decided->main_frame
+                              ? host->navigating(target, url, decided->main_frame, false)
+                              : PORTAL_NAVIGATION_ALLOW;
+        if (decided->response && decided->answer == PORTAL_NAVIGATION_ALLOW)
+            decided->answer = host->responding(target, decided->showable, decided->attachment);
+        if (decided->answer == PORTAL_NAVIGATION_EXTERNAL)
+            host->open_external(decided->url);
+    }
+    on_webkit(decided_on_webkit, decided, decided_free);
+    return G_SOURCE_REMOVE;
+}
+
+/* Whether RESPONSE's server asks for it to be saved, with
+   Content-Disposition: attachment. */
+static bool attachment_of(WebKitURIResponse *response)
+{
+    SoupMessageHeaders *headers = webkit_uri_response_get_http_headers(response);
+    const char *disposition =
+        headers ? soup_message_headers_get_one(headers, "Content-Disposition") : NULL;
+    if (!disposition)
+        return false;
+    char *kind = g_strstrip(g_strndup(disposition, strcspn(disposition, ";")));
+    bool attachment = !g_ascii_strcasecmp(kind, "attachment");
+    g_free(kind);
+    return attachment;
+}
+
+static gboolean web_decide(WebKitWebView *web, WebKitPolicyDecision *decision,
+                           WebKitPolicyDecisionType type, gpointer data)
+{
+    (void) web;
+    struct page *page = data;
+    struct decided *decided = g_new0(struct decided, 1);
+    decided->serial = page->serial;
+    if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
+        WebKitResponsePolicyDecision *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
+        WebKitURIResponse *received = webkit_response_policy_decision_get_response(response);
+        decided->response = true;
+        decided->url = g_strdup(webkit_uri_response_get_uri(received));
+        /* The main frame's navigation is asked about again here, where
+           WebKit says it is the main frame's. */
+        decided->main_frame = webkit_response_policy_decision_is_main_frame_main_resource(response);
+        decided->showable = webkit_response_policy_decision_is_mime_type_supported(response);
+        decided->attachment = attachment_of(received);
+    } else {
+        WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(
+            WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+        decided->url = g_strdup(webkit_uri_request_get_uri(webkit_navigation_action_get_request(action)));
+        /* A window counts as the main frame; a scheme WebKit does not load
+           leaves the page whichever frame asks; and a link the user
+           clicked counts as the main frame's, so that it is decided before
+           its site answers, in another frame too.  Any other navigation is
+           not known to be the main frame's until its response. */
+        decided->main_frame =
+            type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION || !webkit_loads(decided->url)
+            || (webkit_navigation_action_get_navigation_type(action)
+                    == WEBKIT_NAVIGATION_TYPE_LINK_CLICKED
+                && webkit_navigation_action_is_user_gesture(action));
+    }
+    if (!decided->url)
+        decided->url = g_strdup("");
+    decided->decision = g_object_ref(decision);
+    on_main(decide_on_main, decided, NULL);
+    return TRUE;
+}
+
+/* Downloads.  The core numbers each as it starts and names its file when
+   WebKit knows a name for it; WebKit waits on both.  A download is
+   referenced by WebKit's thread while it runs, and by each message about
+   it on its way. */
+
+struct download {
+    uint64_t serial;          /* Its page's. */
+    WebKitDownload *download; /* WebKit's thread's, until it ends. */
+    uint64_t number;          /* The main thread's: the core's, or 0. */
+    char *file;               /* The main thread's: where the core said. */
+};
+
+static void download_clear(gpointer data)
+{
+    g_free(((struct download *) data)->file);
+}
+
+static void download_release(gpointer data)
+{
+    g_atomic_rc_box_release_full(data, download_clear);
+}
+
+enum download_event { DOWNLOAD_STARTED, DOWNLOAD_NAMED, DOWNLOAD_ENDED };
+
+struct download_news {
+    struct download *download;
+    enum download_event event;
+    char *text; /* The URL, the name WebKit suggests, or why it failed. */
+    bool failed;
+};
+
+static void download_news_free(gpointer data)
+{
+    struct download_news *news = data;
+    download_release(news->download);
+    g_free(news->text);
+    g_free(news);
+}
+
+static gboolean download_on_main(gpointer data);
+
+static void download_tell(struct download *download, enum download_event event, const char *text,
+                          bool failed)
+{
+    struct download_news *news = g_new0(struct download_news, 1);
+    *news = (struct download_news) {g_atomic_rc_box_acquire(download), event, g_strdup(text),
+                                    failed};
+    on_main(download_on_main, news, download_news_free);
+}
+
+struct download_answer {
+    struct download *download;
+    char *file; /* Where to write it, or NULL to cancel it. */
+};
+
+static void download_answer_free(gpointer data)
+{
+    struct download_answer *answer = data;
+    download_release(answer->download);
+    g_free(answer->file);
+    g_free(answer);
+}
+
+static gboolean download_answer_on_webkit(gpointer data)
+{
+    struct download_answer *answer = data;
+    WebKitDownload *download = answer->download->download;
+    if (!download)
+        return G_SOURCE_REMOVE;
+    if (answer->file)
+        webkit_download_set_destination(download, answer->file);
+    else
+        webkit_download_cancel(download);
+    return G_SOURCE_REMOVE;
+}
+
+static void download_answer(struct download *download, const char *file)
+{
+    struct download_answer *answer = g_new0(struct download_answer, 1);
+    *answer = (struct download_answer) {g_atomic_rc_box_acquire(download), g_strdup(file)};
+    on_webkit(download_answer_on_webkit, answer, download_answer_free);
+}
+
+static gboolean download_on_main(gpointer data)
+{
+    struct download_news *news = data;
+    struct download *download = news->download;
+    switch (news->event) {
+    case DOWNLOAD_STARTED: {
+        struct portal_view *view = host->view_find(download->serial);
+        download->number =
+            view ? host->download_started(target_of(view), borrowed(news->text)) : 0;
+        if (!download->number)
+            download_answer(download, NULL);
+        break;
+    }
+    case DOWNLOAD_NAMED: {
+        if (!download->number)
+            break;
+        portal_string file = host->download_destination(download->number, borrowed(news->text));
+        download->file = file.length ? g_strndup(file.data, file.length) : NULL;
+        download_answer(download, download->file);
+        break;
+    }
+    case DOWNLOAD_ENDED:
+        if (!download->number)
+            break;
+        /* WebKit has stopped writing: a failed download leaves no file,
+           which was a new one, the core's choice. */
+        if (news->failed && download->file)
+            g_unlink(download->file);
+        portal_string error = borrowed(news->text);
+        host->download_finished(download->number, news->failed ? &error : NULL);
+        break;
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean download_named(WebKitDownload *download, gchar *name, gpointer data)
+{
+    (void) download;
+    download_tell(data, DOWNLOAD_NAMED, name, false);
+    return TRUE; /* Its destination comes later, or it is cancelled. */
+}
+
+static void download_failed(WebKitDownload *download, GError *error, gpointer data)
+{
+    (void) download;
+    struct download *running = data;
+    /* Kept for its end, which comes after. */
+    g_object_set_data_full(G_OBJECT(running->download), "portal-failure",
+                           g_strdup(error->message), g_free);
+}
+
+static void download_ended(WebKitDownload *download, gpointer data)
+{
+    struct download *running = data;
+    const char *failure = g_object_get_data(G_OBJECT(download), "portal-failure");
+    struct page *page = page_on_webkit(running->serial);
+    if (page) {
+        GList *link = g_list_find(page->downloads, running);
+        if (link) {
+            page->downloads = g_list_delete_link(page->downloads, link);
+            download_release(running);
+        }
+    }
+    download_tell(running, DOWNLOAD_ENDED, failure, failure != NULL);
+    g_signal_handlers_disconnect_by_data(download, running);
+    running->download = NULL;
+    g_object_unref(download);
+    download_release(running);
+}
+
+static void download_started(WebKitNetworkSession *session, WebKitDownload *download,
+                             gpointer data)
+{
+    (void) session, (void) data;
+    WebKitWebView *web = webkit_download_get_web_view(download);
+    struct page *page = web ? g_object_get_data(G_OBJECT(web), "portal-page") : NULL;
+    if (!page) {
+        webkit_download_cancel(download);
+        return;
+    }
+    struct download *running = g_atomic_rc_box_new0(struct download);
+    running->serial = page->serial;
+    running->download = g_object_ref(download);
+    /* One reference for its running, one for the page's list. */
+    page->downloads = g_list_prepend(page->downloads, g_atomic_rc_box_acquire(running));
+    g_signal_connect(download, "decide-destination", G_CALLBACK(download_named), running);
+    g_signal_connect(download, "failed", G_CALLBACK(download_failed), running);
+    g_signal_connect(download, "finished", G_CALLBACK(download_ended), running);
+    WebKitURIRequest *request = webkit_download_get_request(download);
+    download_tell(running, DOWNLOAD_STARTED, request ? webkit_uri_request_get_uri(request) : "",
+                  false);
+}
+
+/* Windows.  WebKit wants the view for a window a page asks for at once,
+   made from the opener's, so its thread waits while Emacs's asks the core,
+   which has the window's view made (web_create_window_view), without
+   waiting on WebKit's.  Then this thread makes the window's web view. */
+
+static gboolean window_on_main(gpointer data)
+{
+    struct window_request *asked = data;
+    g_mutex_lock(&webkit.lock);
+    bool waiting = !asked->answered;
+    g_mutex_unlock(&webkit.lock);
+    struct portal_view *opener = waiting ? host->view_find(asked->serial) : NULL;
+    if (!waiting)
+        return G_SOURCE_REMOVE;
+    bool opened = opener && host->window(target_of(opener), borrowed(asked->url), asked);
+    struct portal_view *view = asked->view;
+    asked->view = NULL;
+    g_mutex_lock(&webkit.lock);
+    bool late = asked->answered;
+    if (!late)
+        window_answer(asked, opened && view ? view->content : NULL);
+    g_mutex_unlock(&webkit.lock);
+    /* WebKit's thread gave up while the core made the window: Emacs's
+       thread waited on it meanwhile, as when the core closed another
+       view.  The window's view stays, with no page in it. */
+    if (late && opened && view) {
+        static const char gone[] = "The page that asked for this window stopped waiting for it.";
+        host->failed(target_of(view), 0, (portal_string) {gone, sizeof gone - 1});
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void page_make_window(struct page *page, struct page *opener);
+
+static WebKitWebView *web_create_window(WebKitWebView *web, WebKitNavigationAction *action,
+                                        gpointer data)
+{
+    (void) web;
+    struct page *page = data;
+    WebKitURIRequest *request = webkit_navigation_action_get_request(action);
+    struct window_request *asked = g_atomic_rc_box_new0(struct window_request);
+    asked->serial = page->serial;
+    asked->url = g_strdup(request ? webkit_uri_request_get_uri(request) : "");
+    g_mutex_lock(&webkit.lock);
+    webkit.asking = asked;
+    /* Emacs's thread may be waiting on this one already: it answers. */
+    g_cond_broadcast(&webkit.done);
+    g_mutex_unlock(&webkit.lock);
+    on_main(window_on_main, g_atomic_rc_box_acquire(asked), window_request_release);
+    g_mutex_lock(&webkit.lock);
+    while (!asked->answered)
+        g_cond_wait(&webkit.done, &webkit.lock);
+    struct page *window = asked->page;
+    g_mutex_unlock(&webkit.lock);
+    window_request_release(asked);
+    if (!window)
+        return NULL;
+    page_make_window(window, page);
+    return window->web;
+}
+
+static gboolean closed_on_main(gpointer data)
+{
+    struct portal_view *view = host->view_find(GPOINTER_TO_SIZE(data));
+    if (view)
+        host->closed(target_of(view));
+    return G_SOURCE_REMOVE;
+}
+
+static void web_closed(WebKitWebView *web, gpointer data)
+{
+    (void) web;
+    on_main(closed_on_main, GSIZE_TO_POINTER(((struct page *) data)->serial), NULL);
+}
+
+/* The camera and microphone, as the core decides.  WPE WebKit says which
+   devices, but not which frame asks: the page's origin stands for it. */
+
+struct media_asked {
+    uint64_t serial;
+    WebKitPermissionRequest *request; /* WebKit's thread's reference. */
+    char *origin;
+    unsigned devices;
+    bool granted;
+};
+
+static void media_asked_free(gpointer data)
+{
+    struct media_asked *asked = data;
+    g_object_unref(asked->request);
+    g_free(asked->origin);
+    g_free(asked);
+}
+
+static gboolean media_on_webkit(gpointer data)
+{
+    struct media_asked *asked = data;
+    if (asked->granted)
+        webkit_permission_request_allow(asked->request);
+    else
+        webkit_permission_request_deny(asked->request);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean media_on_main(gpointer data)
+{
+    struct media_asked *asked = data;
+    struct portal_view *view = host->view_find(asked->serial);
+    portal_string origin = borrowed(asked->origin);
+    /* No question to ask the user on Linux yet: what the core would ask
+       about is refused. */
+    asked->granted = view && host->media(target_of(view), origin, origin, asked->devices)
+                                 == PORTAL_PERMISSION_GRANT;
+    on_webkit(media_on_webkit, asked, media_asked_free);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean web_permission(WebKitWebView *web, WebKitPermissionRequest *request,
+                               gpointer data)
+{
+    if (!WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request))
+        return FALSE; /* WebKit's own answer: no. */
+    WebKitUserMediaPermissionRequest *media = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request);
+    unsigned devices = (webkit_user_media_permission_is_for_video_device(media)
+                            ? PORTAL_MEDIA_CAMERA : 0)
+                     | (webkit_user_media_permission_is_for_audio_device(media)
+                            ? PORTAL_MEDIA_MICROPHONE : 0);
+    const char *url = webkit_web_view_get_uri(web);
+    WebKitSecurityOrigin *origin = url ? webkit_security_origin_new_for_uri(url) : NULL;
+    if (!devices || webkit_user_media_permission_is_for_display_device(media) || !origin) {
+        if (origin)
+            webkit_security_origin_unref(origin);
+        webkit_permission_request_deny(request);
+        return TRUE;
+    }
+    struct media_asked *asked = g_new0(struct media_asked, 1);
+    asked->serial = ((struct page *) data)->serial;
+    asked->request = g_object_ref(request);
+    asked->origin = webkit_security_origin_to_string(origin);
+    asked->devices = devices;
+    webkit_security_origin_unref(origin);
+    on_main(media_on_main, asked, NULL);
+    return TRUE;
+}
+
+/* Finding.  WebKit's find in page starts after the page's selection, so a
+   script in a world of its own first puts the selection where finding
+   starts, from what is on screen, as on macOS; WebKit then selects the
+   match, lights every match, and counts them up to the most the core
+   counts.  It does not say which of them is selected, so the index is
+   unknown.  A find runs whole before the next starts. */
+
+/* Where a find starts, as isearch's point is always on screen: from a
+   selection in view, collapsed to its end going forward or its start going
+   backward; otherwise from a caret at the start of the first line of text
+   in view, or the end of the last going backward. */
+static const char find_start_script[] =
+    "const selection = getSelection(), width = innerWidth, height = innerHeight;\n"
+    "const shown = (rect) => rect.bottom > 0 && rect.top < height && rect.right > 0 && rect.left < width;\n"
+    "if (selection.rangeCount) {\n"
+    "  const range = selection.getRangeAt(0);\n"
+    "  if (range.getClientRects().length && shown(range.getBoundingClientRect())) {\n"
+    "    backward ? selection.collapseToStart() : selection.collapseToEnd();\n"
+    "    return;\n"
+    "  }\n"
+    "}\n"
+    "for (let y = backward ? height - 2 : 2; y > 0 && y < height; y += backward ? -8 : 8) {\n"
+    "  const caret = document.caretRangeFromPoint(width / 2, y);\n"
+    "  if (!caret || caret.startContainer.nodeType !== Node.TEXT_NODE) continue;\n"
+    "  const rect = caret.getBoundingClientRect();\n"
+    "  if (!rect.height || rect.bottom <= 0 || rect.top >= height) continue;\n"
+    "  selection.removeAllRanges();\n"
+    "  selection.addRange(caret);\n"
+    "  selection.modify('move', backward ? 'forward' : 'backward', 'lineboundary');\n"
+    "  return;\n"
+    "}\n";
+
+struct find {
+    uint64_t serial, token, finding;
+    char *text;
+    bool backward, case_sensitive;
+    bool searching; /* WebKit has its search: its report is this find's. */
+};
+
+static void find_free(struct find *find)
+{
+    if (!find)
+        return;
+    g_free(find->text);
+    g_free(find);
+}
+
+static void find_next(struct page *page);
+
+static gboolean found_on_main(gpointer data)
+{
+    int64_t *found = data; /* Serial, token, count. */
+    struct portal_view *view = host->view_find((uint64_t) found[0]);
+    if (view)
+        host->found(target_of(view), (uint64_t) found[1], 0, found[2], -1);
+    return G_SOURCE_REMOVE;
+}
+
+/* The running find of PAGE found COUNT matches: reported, unless its
+   finding is over. */
+static void find_report(struct page *page, int64_t count)
+{
+    struct find *find = page->finding_now;
+    if (!find || !find->searching)
+        return;
+    page->finding_now = NULL;
+    if (find->finding == page->finding) {
+        int64_t *found = g_new(int64_t, 3);
+        found[0] = (int64_t) find->serial;
+        found[1] = (int64_t) find->token;
+        found[2] = count;
+        on_main(found_on_main, found, g_free);
+    }
+    find_free(find);
+    find_next(page);
+}
+
+static void web_found(WebKitFindController *controller, guint count, gpointer data)
+{
+    (void) controller;
+    /* More than the most asked for comes as the largest count there is. */
+    find_report(data, count == G_MAXUINT || count > PORTAL_WEB_FIND_MAX
+                          ? PORTAL_WEB_FIND_MAX + 1 : (int64_t) count);
+}
+
+static void web_not_found(WebKitFindController *controller, gpointer data)
+{
+    (void) controller;
+    find_report(data, 0);
+}
+
+static void find_started(GObject *web, GAsyncResult *result, gpointer data)
+{
+    struct find *find = data;
+    JSCValue *value =
+        webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(web), result, NULL);
+    if (value)
+        g_object_unref(value);
+    struct page *page = page_on_webkit(find->serial);
+    if (!page || page->finding_now != find) {
+        find_free(find); /* Its page has gone. */
+        return;
+    }
+    if (find->finding != page->finding || !page->web) {
+        page->finding_now = NULL;
+        find_free(find);
+        find_next(page);
+        return;
+    }
+    guint32 options = WEBKIT_FIND_OPTIONS_WRAP_AROUND;
+    if (!find->case_sensitive)
+        options |= WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE;
+    if (find->backward)
+        options |= WEBKIT_FIND_OPTIONS_BACKWARDS;
+    find->searching = true;
+    webkit_find_controller_search(webkit_web_view_get_find_controller(page->web), find->text,
+                                  options, PORTAL_WEB_FIND_MAX);
+}
+
+/* Start the next find waiting, unless one runs. */
+static void find_next(struct page *page)
+{
+    while (!page->finding_now && !g_queue_is_empty(&page->finds)) {
+        struct find *find = g_queue_pop_head(&page->finds);
+        if (find->finding != page->finding || !page->web) {
+            find_free(find);
+            continue;
+        }
+        page->finding_now = find;
+        GVariantDict arguments;
+        g_variant_dict_init(&arguments, NULL);
+        g_variant_dict_insert(&arguments, "backward", "b", find->backward);
+        webkit_web_view_call_async_javascript_function(page->web, find_start_script, -1,
+                                                       g_variant_dict_end(&arguments),
+                                                       "portal-find", NULL, NULL, find_started,
+                                                       find);
+    }
+}
+
+/* A new finding: the finds waiting and the one running belong to the last,
+   and report nothing.  The one running ends itself when its script or its
+   search answers (find_started, find_report), unless WebKit has LOST its
+   search, with the document or the process that had it: it ends now. */
+static void finding_anew(struct page *page, bool lost)
+{
+    page->finding++;
+    g_queue_clear_full(&page->finds, (GDestroyNotify) find_free);
+    if (lost && page->finding_now && page->finding_now->searching) {
+        find_free(page->finding_now);
+        page->finding_now = NULL;
+    }
 }
 
 /* The context for a page of DIRECTORY, or of none, made the first time and
@@ -996,21 +1919,123 @@ static void view_apply(struct page *page)
         wpe_view_focus_in(page->wpe);
 }
 
-/* Make the page's web view, in its context. */
-static gboolean page_make(gpointer data)
+/* Show PAGE's background at its opacity, from its next document on and in
+   the one it shows: no background below 1, and the root's
+   --portal-view-opacity before the document's own scripts run, as
+   portal_web_set_opacity says. */
+static void opacity_apply(struct page *page)
 {
-    struct page *page = data;
+    if (!page->web)
+        return;
+    bool clear = page->opacity < 1;
+    WebKitColor colour = {1, 1, 1, clear ? 0 : 1};
+    webkit_web_view_set_background_color(page->web, &colour);
+    WebKitUserContentManager *content = webkit_web_view_get_user_content_manager(page->web);
+    if (page->opacity_script) {
+        webkit_user_content_manager_remove_script(content, page->opacity_script);
+        g_clear_pointer(&page->opacity_script, webkit_user_script_unref);
+    }
+    /* The number as C writes it, whatever Emacs's locale. */
+    char number[G_ASCII_DTOSTR_BUF_SIZE];
+    g_ascii_formatd(number, sizeof number, "%.3f", page->opacity);
+    char *source = clear ? g_strdup_printf("document.documentElement?.style.setProperty("
+                                           "'--portal-view-opacity', '%s')",
+                                           number)
+                         : g_strdup("document.documentElement?.style.removeProperty("
+                                    "'--portal-view-opacity')");
+    if (clear) {
+        page->opacity_script = webkit_user_script_new(source, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                                      WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+                                                      NULL, NULL);
+        webkit_user_content_manager_add_script(content, page->opacity_script);
+    }
+    webkit_web_view_evaluate_javascript(page->web, source, -1, NULL, NULL, NULL, NULL, NULL);
+    g_free(source);
+}
+
+/* A script in WORLD, or the page's own for NULL, of the frames FRAMES,
+   from the start of each document. */
+static void add_script(WebKitUserContentManager *content, const char *source,
+                       WebKitUserContentInjectedFrames frames, const char *world)
+{
+    WebKitUserScript *script =
+        world ? webkit_user_script_new_for_world(source, frames,
+                                                 WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+                                                 world, NULL, NULL)
+              : webkit_user_script_new(source, frames, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+                                       NULL, NULL);
+    webkit_user_content_manager_add_script(content, script);
+    webkit_user_script_unref(script);
+}
+
+/* The page's scripts and their handlers, in a content manager of its own. */
+static WebKitUserContentManager *page_content(struct page *page)
+{
     WebKitUserContentManager *content = webkit_user_content_manager_new();
     webkit_user_content_manager_register_script_message_handler(content, "portalKey",
                                                                 "portal-keys");
     g_signal_connect(content, "script-message-received::portalKey", G_CALLBACK(key_reported),
                      page);
-    WebKitUserScript *script = webkit_user_script_new_for_world(
-        key_script, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
-        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, "portal-keys", NULL, NULL);
-    webkit_user_content_manager_add_script(content, script);
-    webkit_user_script_unref(script);
+    add_script(content, key_script, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, "portal-keys");
+    if (page->hosted) {
+        webkit_user_content_manager_register_script_message_handler(content, "portal",
+                                                                    "portal-bridge");
+        g_signal_connect(content, "script-message-received::portal", G_CALLBACK(bridge_posted),
+                         page);
+        add_script(content, bridge_script, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, NULL);
+        add_script(content, bridge_relay, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, "portal-bridge");
+        webkit_user_content_manager_register_script_message_handler(content, "portalFollow",
+                                                                    "portal-links");
+        g_signal_connect(content, "script-message-received::portalFollow",
+                         G_CALLBACK(link_followed), page);
+        add_script(content, webkit.links, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, "portal-links");
+    }
+    return content;
+}
+
+/* The page's web view is made: what it hears, and what it is given. */
+static void page_made(struct page *page)
+{
+    page->wpe = webkit_web_view_get_wpe_view(page->web);
+    if (!PORTAL_IS_WPE_VIEW(page->wpe)) {
+        /* Not this display's: it would show nothing of Portal's. */
+        if (page->family && !--*page->family)
+            g_free(page->family);
+        page->family = NULL;
+        g_clear_object(&page->web);
+        page->wpe = NULL;
+        return;
+    }
+    g_hash_table_insert(webkit.pages, &page->serial, page);
+    g_object_set_data(G_OBJECT(page->web), "portal-page", page);
+    page->toplevel = wpe_view_get_toplevel(page->wpe);
+    g_signal_connect(page->web, "web-process-terminated", G_CALLBACK(web_terminated), page);
+    g_signal_connect(page->web, "load-changed", G_CALLBACK(web_load_changed), page);
+    g_signal_connect(page->web, "load-failed", G_CALLBACK(web_load_failed), page);
+    g_signal_connect(page->web, "notify::title", G_CALLBACK(web_title), page);
+    g_signal_connect(page->web, "notify::uri", G_CALLBACK(web_uri), page);
+    g_signal_connect(page->web, "decide-policy", G_CALLBACK(web_decide), page);
+    g_signal_connect(page->web, "create", G_CALLBACK(web_create_window), page);
+    g_signal_connect(page->web, "close", G_CALLBACK(web_closed), page);
+    g_signal_connect(page->web, "permission-request", G_CALLBACK(web_permission), page);
+    WebKitFindController *finder = webkit_web_view_get_find_controller(page->web);
+    g_signal_connect(finder, "found-text", G_CALLBACK(web_found), page);
+    g_signal_connect(finder, "failed-to-find-text", G_CALLBACK(web_not_found), page);
+    if (page->zoom != 1)
+        webkit_web_view_set_zoom_level(page->web, page->zoom);
+    if (page->opacity < 1)
+        opacity_apply(page);
+    page->mapped = false;
+    view_apply(page);
+}
+
+/* Make the page's web view, in its context. */
+static gboolean page_make(gpointer data)
+{
+    struct page *page = data;
+    WebKitUserContentManager *content = page_content(page);
     WebKitNetworkSession *session = webkit_network_session_new_ephemeral();
+    g_signal_connect(session, "download-started", G_CALLBACK(download_started), NULL);
     page->context = context_of(page->directory);
     page->provisional = false;
     making = page;
@@ -1020,21 +2045,37 @@ static gboolean page_make(gpointer data)
     making = NULL;
     g_object_unref(session);
     g_object_unref(content);
-    page->wpe = webkit_web_view_get_wpe_view(page->web);
-    if (!PORTAL_IS_WPE_VIEW(page->wpe)) {
-        /* Not this display's: it would show nothing of Portal's. */
-        g_clear_object(&page->web);
-        page->wpe = NULL;
-        return G_SOURCE_REMOVE;
-    }
-    page->toplevel = wpe_view_get_toplevel(page->wpe);
-    g_signal_connect(page->web, "web-process-terminated", G_CALLBACK(web_terminated), page);
-    g_signal_connect(page->web, "load-changed", G_CALLBACK(web_load_changed), page);
-    g_signal_connect(page->web, "load-failed", G_CALLBACK(web_load_failed), page);
-    g_signal_connect(page->web, "notify::title", G_CALLBACK(web_title), page);
-    g_signal_connect(page->web, "notify::uri", G_CALLBACK(web_uri), page);
-    page->mapped = false;
-    view_apply(page);
+    page->family = g_new(unsigned, 1);
+    *page->family = 1;
+    page_made(page);
+    return G_SOURCE_REMOVE;
+}
+
+/* Make the web view of PAGE, a window OPENER's page asked for, from
+   OPENER's: its web process, context and session, which WebKit requires,
+   with scripts of its own. */
+static void page_make_window(struct page *page, struct page *opener)
+{
+    WebKitUserContentManager *content = page_content(page);
+    page->context = opener->context;
+    page->directory = g_strdup(opener->directory);
+    page->provisional = false;
+    making = page;
+    page->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "related-view", opener->web,
+                             "settings", webkit_web_view_get_settings(opener->web),
+                             "user-content-manager", content, NULL);
+    making = NULL;
+    g_object_unref(content);
+    page->family = opener->family;
+    ++*page->family;
+    page_made(page);
+}
+
+static gboolean download_cancel_on_webkit(gpointer data)
+{
+    struct download *download = data;
+    if (download->download)
+        webkit_download_cancel(download->download);
     return G_SOURCE_REMOVE;
 }
 
@@ -1043,7 +2084,16 @@ static gboolean page_unmake(gpointer data)
     struct page *page = data;
     if (!page->web)
         return G_SOURCE_REMOVE;
+    g_hash_table_remove(webkit.pages, &page->serial);
+    g_object_set_data(G_OBJECT(page->web), "portal-page", NULL);
     g_signal_handlers_disconnect_by_data(page->web, page);
+    g_signal_handlers_disconnect_by_data(webkit_web_view_get_find_controller(page->web), page);
+    finding_anew(page, true);
+    /* Closing a page cancels its downloads, each ending in its own time. */
+    for (GList *link = page->downloads; link; link = link->next)
+        on_webkit(download_cancel_on_webkit, link->data, download_release);
+    g_clear_pointer(&page->downloads, g_list_free);
+    g_clear_pointer(&page->opacity_script, webkit_user_script_unref);
     PORTAL_WPE_VIEW(page->wpe)->page = NULL;
     if (page->method)
         PORTAL_METHOD(page->method)->page = NULL;
@@ -1062,13 +2112,18 @@ static gboolean page_unmake(gpointer data)
     }
     WebKitUserContentManager *content = webkit_web_view_get_user_content_manager(page->web);
     g_signal_handlers_disconnect_by_data(content, page);
-    /* With a context of Portal's, a page's web process would outlive its
-       view, and its network process and D-Bus proxy with it: each page has
-       a process of its own, WebKit's process model since 2.40, ended here. */
     /* A load under way may have a process of its own, for the site it is
        going to, which ending the page's would leave running. */
     webkit_web_view_stop_loading(page->web);
-    webkit_web_view_terminate_web_process(page->web);
+    /* With a context of Portal's, a page's web process would outlive its
+       view, and its network process and D-Bus proxy with it: each page has
+       a process of its own, WebKit's process model since 2.40, ended here,
+       unless a window it opened, or its opener, still shares it. */
+    if (page->family && !--*page->family) {
+        g_free(page->family);
+        webkit_web_view_terminate_web_process(page->web);
+    }
+    page->family = NULL;
     g_clear_object(&page->web);
     page->wpe = NULL;
     return G_SOURCE_REMOVE;
@@ -1093,6 +2148,7 @@ static void page_free(struct page *page)
     g_free(page->url);
     g_free(page->title);
     g_free(page->error);
+    g_free(page->document);
     g_free(page);
 }
 
@@ -1484,11 +2540,13 @@ static void page_describe(void *content, struct json *description)
     int length = snprintf(facts, sizeof facts,
                           "\"loading\":%s,\"rendered\":%llu,\"memory_frames\":%llu,"
                           "\"offering\":%s,\"unshowable\":%s,\"terminated\":%s,"
-                          "\"keys_by_time\":%s,",
+                          "\"keys_by_time\":%s,\"dark\":%s,\"zoom\":%d,\"backing\":%s,",
                           page->loading ? "true" : "false", atomic_load(&page->rendered),
                           atomic_load(&page->memory_frames), page->offering ? "true" : "false",
                           atomic_load(&page->unshowable) ? "true" : "false",
-                          page->terminated ? "true" : "false", page->calibrated ? "true" : "false");
+                          page->terminated ? "true" : "false", page->calibrated ? "true" : "false",
+                          webkit.dark ? "true" : "false", (int) (page->zoom_shown * 100 + 0.5),
+                          page->opacity_shown < 1 ? "false" : "true");
     put(description, facts, (size_t) length);
     host->stage_describe(page->stage, description);
     const struct {
@@ -1540,22 +2598,94 @@ static const struct portal_content_class page_class = {
     .paste = page_paste,
 };
 
-static bool web_create(struct portal_view *view, const portal_option *options, size_t count,
-                       portal_text *error)
+/* The appearance every page shows: WebKit's dark mode is the process's,
+   its primary display's setting, so the appearance set last is every
+   page's.  The system's is the desktop's light or dark, followed. */
+
+static gboolean dark_on_webkit(gpointer data)
 {
-    (void) options, (void) count;
-    if (!webkit_start(view->wayland, error))
-        return false;
+    WPESettings *settings = wpe_display_get_settings(webkit.display);
+    wpe_settings_set_boolean(settings, WPE_SETTING_DARK_MODE, GPOINTER_TO_INT(data),
+                             WPE_SETTINGS_SOURCE_APPLICATION, NULL);
+    return G_SOURCE_REMOVE;
+}
+
+static void appearance_apply(void)
+{
+    bool dark = webkit.appearance == PORTAL_APPEARANCE_DARK
+             || (webkit.appearance == PORTAL_APPEARANCE_SYSTEM && host->desktop_dark());
+    webkit.dark = dark;
+    on_webkit(dark_on_webkit, GINT_TO_POINTER(dark), NULL);
+}
+
+static void desktop_changed(bool dark)
+{
+    (void) dark;
+    if (webkit.appearance == PORTAL_APPEARANCE_SYSTEM)
+        appearance_apply();
+}
+
+static bool web_set_appearance(struct portal_view *view, portal_appearance appearance,
+                               portal_text *error)
+{
+    (void) view, (void) error;
+    webkit.appearance = appearance;
+    appearance_apply();
+    return true;
+}
+
+/* A page, made on WebKit's thread or, for a window, by it later; NULL with
+   *ERROR set if the presenter cannot show it. */
+static struct page *page_new(struct portal_view *view, portal_text *error)
+{
     struct page *page = g_new0(struct page, 1);
     page->view = view;
     page->serial = view->serial;
+    page->zoom = page->zoom_shown = 1;
+    page->opacity = page->opacity_shown = 1;
     g_queue_init(&page->presses);
+    g_queue_init(&page->finds);
     pthread_mutex_init(&page->lock, NULL);
     page->stage = host->stage_new(view, &page_source);
     if (!page->stage) {
         page_free(page);
-        return host->fail(error, "Portal is out of memory");
+        host->fail(error, "Portal is out of memory");
+        return NULL;
     }
+    return page;
+}
+
+static bool web_create(struct portal_view *view, const portal_option *options, size_t count,
+                       portal_text *error)
+{
+    if (!webkit_start(view->wayland, error))
+        return false;
+    static bool following;
+    if (!following) {
+        following = true;
+        host->desktop_listen(desktop_changed);
+        portal_string links = host->links_script();
+        webkit.links = g_strdup_printf(
+            "(%.*s)((value) => window.webkit.messageHandlers.portalFollow.postMessage(value))",
+            (int) links.length, links.data);
+    }
+    struct page *page = page_new(view, error);
+    if (!page)
+        return false;
+    /* The core has checked the options: the last of each name counts. */
+    portal_appearance appearance = PORTAL_APPEARANCE_SYSTEM;
+    for (size_t i = 0; i < count; i++) {
+        portal_string name = options[i].name;
+        if (name.length == 6 && !memcmp(name.data, "hosted", 6))
+            page->hosted = options[i].is_string || options[i].flag;
+        else if (name.length == 10 && !memcmp(name.data, "appearance", 10))
+            appearance = !options[i].is_string ? PORTAL_APPEARANCE_SYSTEM
+                       : !strcmp(options[i].string.data, "dark") ? PORTAL_APPEARANCE_DARK
+                                                                 : PORTAL_APPEARANCE_LIGHT;
+        else if (name.length == 7 && !memcmp(name.data, "opacity", 7) && options[i].is_number)
+            page->opacity = page->opacity_shown = options[i].number;
+    }
+    web_set_appearance(view, appearance, error);
     on_webkit_wait(page_make, page);
     if (!page->wpe || !host->stage_start(page->stage, page, error)) {
         on_webkit_wait(page_unmake, page);
@@ -1568,6 +2698,31 @@ static bool web_create(struct portal_view *view, const portal_option *options, s
     host->stage_configure(page->stage, false);
     view->class = &page_class;
     view->content = page;
+    return true;
+}
+
+/* The view of the window that OPENER's page asked for: its page, with no
+   web view yet, which WebKit's thread makes once the core has answered,
+   while Emacs's goes on (web_create_window).  So nothing here waits on
+   WebKit's thread, which waits on this one. */
+static bool web_create_window_view(struct portal_view *view, struct portal_view *opener,
+                                   void *request, portal_text *error)
+{
+    struct window_request *asked = request;
+    struct page *page = page_new(view, error);
+    if (!page)
+        return false;
+    if (!host->stage_start(page->stage, page, error)) {
+        host->stage_stop(page->stage);
+        host->stage_free(page->stage);
+        page_free(page);
+        return false;
+    }
+    (void) opener;
+    host->stage_configure(page->stage, false);
+    view->class = &page_class;
+    view->content = page;
+    asked->view = view;
     return true;
 }
 
@@ -1599,33 +2754,38 @@ static void page_remake(struct page *page, char *directory)
     page_make(page);
 }
 
+/* Load URL in PAGE, as a new document: in a web view made again for a file
+   of another directory. */
+static void page_load(struct page *page, const char *url)
+{
+    if (!page->web)
+        return;
+    char *file = g_str_has_prefix(url, "file:") ? g_filename_from_uri(url, NULL, NULL) : NULL;
+    char *directory = file ? g_path_get_dirname(file) : NULL;
+    g_free(file);
+    if (directory && g_strcmp0(directory, page->directory))
+        page_remake(page, g_steal_pointer(&directory));
+    g_free(directory);
+    if (page->web)
+        webkit_web_view_load_uri(page->web, url);
+}
+
 static gboolean load_on_webkit(gpointer data)
 {
     struct loaded *loaded = data;
     struct page *page = loaded->page;
     if (!page->web)
         return G_SOURCE_REMOVE;
-    if (loaded->url) {
-        char *file = g_str_has_prefix(loaded->url, "file:")
-                         ? g_filename_from_uri(loaded->url, NULL, NULL)
-                         : NULL;
-        char *directory = file ? g_path_get_dirname(file) : NULL;
-        g_free(file);
-        if (directory && g_strcmp0(directory, page->directory))
-            page_remake(page, g_steal_pointer(&directory));
-        g_free(directory);
-        if (page->web)
-            webkit_web_view_load_uri(page->web, loaded->url);
-    } else if (loaded->step == PORTAL_BACK) {
+    if (loaded->url)
+        page_load(page, loaded->url);
+    else if (loaded->step == PORTAL_BACK)
         webkit_web_view_go_back(page->web);
-    } else if (loaded->step == PORTAL_FORWARD) {
+    else if (loaded->step == PORTAL_FORWARD)
         webkit_web_view_go_forward(page->web);
-    } else {
+    else
         webkit_web_view_reload(page->web);
-    }
     return G_SOURCE_REMOVE;
 }
-
 
 static bool web_load(struct portal_view *view, portal_string url, portal_text *error)
 {
@@ -1647,12 +2807,122 @@ static bool web_go(struct portal_view *view, portal_history step, portal_text *e
     return true;
 }
 
+static bool web_post(struct portal_view *view, portal_string json, uint64_t token,
+                     portal_text *error)
+{
+    (void) error;
+    struct posting *posting = g_new0(struct posting, 1);
+    *posting = (struct posting) {view->content, token, g_strndup(json.data, json.length)};
+    on_webkit(post_on_webkit, posting, posting_free);
+    return true;
+}
+
+struct valued {
+    struct page *page;
+    double value;
+};
+
+static gboolean opacity_on_webkit(gpointer data)
+{
+    struct valued *valued = data;
+    if (valued->value != valued->page->opacity) {
+        valued->page->opacity = valued->value;
+        opacity_apply(valued->page);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static bool web_set_opacity(struct portal_view *view, double opacity, portal_text *error)
+{
+    (void) error;
+    struct page *page = view->content;
+    page->opacity_shown = opacity;
+    struct valued *valued = g_new(struct valued, 1);
+    *valued = (struct valued) {page, opacity};
+    on_webkit(opacity_on_webkit, valued, g_free);
+    return true;
+}
+
+static gboolean zoom_on_webkit(gpointer data)
+{
+    struct valued *valued = data;
+    valued->page->zoom = valued->value;
+    if (valued->page->web)
+        webkit_web_view_set_zoom_level(valued->page->web, valued->value);
+    return G_SOURCE_REMOVE;
+}
+
+static bool web_set_zoom(struct portal_view *view, double factor, portal_text *error)
+{
+    (void) error;
+    struct page *page = view->content;
+    page->zoom_shown = factor;
+    struct valued *valued = g_new(struct valued, 1);
+    *valued = (struct valued) {page, factor};
+    on_webkit(zoom_on_webkit, valued, g_free);
+    return true;
+}
+
+struct finding {
+    struct page *page;
+    struct find *find;
+};
+
+static gboolean find_on_webkit(gpointer data)
+{
+    struct finding *finding = data;
+    struct page *page = finding->page;
+    finding->find->finding = page->finding;
+    g_queue_push_tail(&page->finds, finding->find);
+    find_next(page);
+    return G_SOURCE_REMOVE;
+}
+
+static bool web_find(struct portal_view *view, portal_string text, bool backward,
+                     bool case_sensitive, uint64_t token, portal_text *error)
+{
+    (void) error;
+    struct find *find = g_new0(struct find, 1);
+    *find = (struct find) {.serial = view->serial, .token = token,
+                           .text = g_strndup(text.data, text.length), .backward = backward,
+                           .case_sensitive = case_sensitive};
+    struct finding *finding = g_new(struct finding, 1);
+    *finding = (struct finding) {view->content, find};
+    on_webkit(find_on_webkit, finding, g_free);
+    return true;
+}
+
+/* Finishing a search darkens the matches and keeps the page's selection,
+   which the next find starts from (docs/adr/0004-a-page-owns-its-state.md). */
+static gboolean find_done_on_webkit(gpointer data)
+{
+    struct page *page = data;
+    finding_anew(page, false);
+    if (page->web)
+        webkit_find_controller_search_finish(webkit_web_view_get_find_controller(page->web));
+    return G_SOURCE_REMOVE;
+}
+
+static bool web_find_done(struct portal_view *view, portal_text *error)
+{
+    (void) error;
+    on_webkit(find_done_on_webkit, view->content, NULL);
+    return true;
+}
+
 static const struct portal_web_object object = {
     .interface = PORTAL_WEB_INTERFACE,
     .create = web_create,
+    .create_window = web_create_window_view,
     .is_page = web_is_page,
     .load = web_load,
     .go = web_go,
+    .post = web_post,
+    .set_appearance = web_set_appearance,
+    .set_opacity = web_set_opacity,
+    .find = web_find,
+    .find_done = web_find_done,
+    .set_zoom = web_set_zoom,
 };
 
 __attribute__((visibility("default"))) const struct portal_web_object *

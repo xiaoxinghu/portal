@@ -24,6 +24,11 @@ export PORTAL_LINUX_SELECTOR="${1:-}"
 # that has been freed, as when a frame is deleted with views in it, crashes
 # Emacs here and does not pass by luck.
 export MALLOC_PERTURB_=165
+# What a page would open in the desktop's browser is written to this file
+# instead (native/Linux/backend.c), so the checks open no browser.
+browser=$(mktemp "${TMPDIR:-/tmp}/portal-browser.XXXXXXXX")
+export PORTAL_TEST_BROWSER="$browser"
+trap 'rm -f "$browser"' EXIT
 sh "$root/test/gui-ert.sh" \
     -l "$root/test/portal-linux-gui-tests.el" \
     -l "$root/test/portal-linux-terminal-tests.el" \
@@ -97,7 +102,7 @@ esac
 # have its environment.
 [ -z "$PORTAL_LINUX_SELECTOR" ] || exit 0
 page=$(mktemp "${TMPDIR:-/tmp}/portal-quit.XXXXXXXX")
-trap 'rm -f "$page"' EXIT
+trap 'rm -f "$page" "$browser"' EXIT
 printf '%s\n' '<!doctype html><style>html{background:#f98128}</style><script>' \
     'requestAnimationFrame(function frame(now) {' \
     '  document.title = now; requestAnimationFrame(frame); });</script>' >"$page"

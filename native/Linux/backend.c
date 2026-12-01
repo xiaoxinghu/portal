@@ -18,8 +18,8 @@
      host-managed surface, fed by a thread of Portal's, placed where the
      core's rules for it say (native/Core/fed.h).
    - Pages (web.c), WPE WebKit's, in portal-web.so, which this module opens
-     at the first web view and links nothing of: loading a page, going
-     through its history, and parsing a URL as WebKit spells it.
+     at the first web view and links nothing of: portal.h's web primitives,
+     and parsing a URL as WebKit spells it here, which needs no WebKit.
    - A test pattern (pattern.c), the content of a view made with the option
      :test-pattern, of either kind, which the checks of the view machinery
      use.
@@ -31,9 +31,7 @@
    What is not, and what each operation waits for: it fails, saying what
    Portal lacks on Linux, and changes nothing.
 
-   - The other web primitives, which wait for portal.h's web primitives on
-     WPE WebKit: the bridge, appearance, opacity, windows, finding, zoom
-     and printing.
+   - Printing a page, for which WPE WebKit has no API.
    - A web view where WPE WebKit is not installed, or the build had no
      web views: creating one fails, saying what to install.
    - System-wide keys, posted keys and the status panel, which Wayland gives
@@ -58,6 +56,7 @@
 #include <gdk/gdkwayland.h>
 #include <ghostty.h>
 
+#include "json.h"
 #include "linux-dmabuf-v1-client-protocol.h"
 #include "message-socket.h"
 #include "web.h"
@@ -378,6 +377,13 @@ static bool no_status(portal_text *error)
 
 static const struct portal_web_object *web_open(portal_text *error);
 
+/* The window a page asked for, while portal_web_create_window makes its
+   view: its content is a page made from the request. */
+static struct {
+    struct portal_view *opener;
+    void *request;
+} window_asked;
+
 /* The content of a new view: a terminal, a page, or a test pattern of
    either kind, where the kind still decides what the core does with the
    view's keys. */
@@ -393,6 +399,8 @@ bool portal_linux_content_create(struct portal_view *view, const portal_option *
     if (view->kind == PORTAL_TERMINAL)
         return portal_linux_terminal_create(view, options, count, error);
     const struct portal_web_object *object = web_open(error);
+    if (object && window_asked.opener)
+        return object->create_window(view, window_asked.opener, window_asked.request, error);
     return object && object->create(view, options, count, error);
 }
 
@@ -440,6 +448,83 @@ bool portal_launcher_describe(portal_text *state, portal_text *error)
     return no_launcher(error);
 }
 
+/* The desktop's light or dark preference. */
+
+static struct {
+    bool asked, dark;
+    void (*listeners[4])(bool dark);
+} desktop;
+
+static void desktop_set(GVariant *value)
+{
+    while (value && g_variant_is_of_type(value, G_VARIANT_TYPE_VARIANT)) {
+        GVariant *inner = g_variant_get_variant(value);
+        g_variant_unref(value);
+        value = inner;
+    }
+    /* 1 is dark; 0, no preference, and 2, light, are light. */
+    bool dark = value && g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32)
+             && g_variant_get_uint32(value) == 1;
+    if (value)
+        g_variant_unref(value);
+    if (dark == desktop.dark)
+        return;
+    desktop.dark = dark;
+    for (size_t i = 0; i < G_N_ELEMENTS(desktop.listeners) && desktop.listeners[i]; i++)
+        desktop.listeners[i](dark);
+}
+
+static void desktop_changed(GDBusConnection *bus, const gchar *sender, const gchar *path,
+                            const gchar *interface, const gchar *signal, GVariant *parameters,
+                            gpointer data)
+{
+    (void) bus, (void) sender, (void) path, (void) interface, (void) signal, (void) data;
+    const gchar *space = NULL, *key = NULL;
+    GVariant *value = NULL;
+    g_variant_get(parameters, "(&s&sv)", &space, &key, &value);
+    if (!g_strcmp0(space, "org.freedesktop.appearance") && !g_strcmp0(key, "color-scheme"))
+        desktop_set(value);
+    else if (value)
+        g_variant_unref(value);
+}
+
+bool portal_linux_desktop_dark(void)
+{
+    if (desktop.asked)
+        return desktop.dark;
+    desktop.asked = true;
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus)
+        return false;
+    g_dbus_connection_signal_subscribe(bus, "org.freedesktop.portal.Desktop",
+                                       "org.freedesktop.portal.Settings", "SettingChanged",
+                                       "/org/freedesktop/portal/desktop",
+                                       "org.freedesktop.appearance", G_DBUS_SIGNAL_FLAGS_NONE,
+                                       desktop_changed, NULL, NULL);
+    GVariant *reply = g_dbus_connection_call_sync(
+        bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings", "Read",
+        g_variant_new("(ss)", "org.freedesktop.appearance", "color-scheme"),
+        G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 250, NULL, NULL);
+    if (reply) {
+        GVariant *value = NULL;
+        g_variant_get(reply, "(v)", &value);
+        g_variant_unref(reply);
+        desktop_set(value);
+    }
+    return desktop.dark;
+}
+
+void portal_linux_desktop_listen(void (*changed)(bool dark))
+{
+    portal_linux_desktop_dark();
+    for (size_t i = 0; i < G_N_ELEMENTS(desktop.listeners); i++)
+        if (!desktop.listeners[i] || desktop.listeners[i] == changed) {
+            desktop.listeners[i] = changed;
+            return;
+        }
+}
+
 /* Web views.  A page is WPE WebKit's, in portal-web.so (web.h, web.c),
    opened at the first web view: this module links nothing of WPE WebKit,
    so that it loads and runs terminals where WPE WebKit is not installed.
@@ -462,6 +547,27 @@ static bool host_fail(portal_text *error, const char *message)
     return portal_linux_fail(error, "%s", message);
 }
 
+/* Open URL as the desktop opens such URLs, in its browser for a web page.
+   PORTAL_TEST_BROWSER, for the checks, names a file to add the URL to as a
+   line instead, so that they open no browser. */
+static void open_external(const char *url)
+{
+    const char *test = getenv("PORTAL_TEST_BROWSER");
+    if (test && *test) {
+        FILE *file = fopen(test, "a");
+        if (file) {
+            fprintf(file, "%s\n", url);
+            fclose(file);
+        }
+        return;
+    }
+    GError *failure = NULL;
+    if (!g_app_info_launch_default_for_uri(url, NULL, &failure)) {
+        fprintf(stderr, "Portal: could not open %s: %s\n", url, failure->message);
+        g_error_free(failure);
+    }
+}
+
 static const struct portal_web_host web_host = {
     .interface = PORTAL_WEB_INTERFACE,
     .fail = host_fail,
@@ -477,9 +583,23 @@ static const struct portal_web_host web_host = {
     .stage_free = portal_linux_stage_free,
     .stage_describe = portal_linux_stage_describe,
     .dmabufs_refused = portal_linux_dmabufs_refused,
+    .desktop_dark = portal_linux_desktop_dark,
+    .desktop_listen = portal_linux_desktop_listen,
+    .open_external = open_external,
     .committed = portal_web_committed,
     .moved = portal_web_moved,
     .failed = portal_web_failed,
+    .posted = portal_web_posted,
+    .navigating = portal_web_navigating,
+    .responding = portal_web_responding,
+    .download_started = portal_web_download_started,
+    .download_destination = portal_web_download_destination,
+    .download_finished = portal_web_download_finished,
+    .window = portal_web_window,
+    .closed = portal_web_closed,
+    .found = portal_web_found,
+    .media = portal_web_media,
+    .links_script = portal_web_links_script,
 };
 
 /* JavaScriptCore stops threads for its collector with a signal, SIGUSR1
@@ -620,62 +740,67 @@ bool portal_web_go(portal_view *web, portal_history step, portal_text *error)
     return object && object->go(web, step, error);
 }
 
-/* The rest wait for portal.h's web primitives on WPE WebKit. */
-
-static bool no_web(portal_text *error)
-{
-    return portal_linux_fail(error, "Portal's web views on Linux cannot do this yet");
-}
-
 bool portal_web_post(portal_view *web, portal_string json, uint64_t token, portal_text *error)
 {
-    (void) web, (void) json, (void) token;
-    return no_web(error);
+    const struct portal_web_object *object = page_of(web, error);
+    if (object && !portal_json_object(json))
+        return portal_linux_fail(error, "A bridge message must be a JSON object");
+    return object && object->post(web, json, token, error);
 }
 
 bool portal_web_set_appearance(portal_view *web, portal_appearance appearance,
                                portal_text *error)
 {
-    (void) web, (void) appearance;
-    return no_web(error);
+    const struct portal_web_object *object = page_of(web, error);
+    return object && object->set_appearance(web, appearance, error);
 }
 
 bool portal_web_set_opacity(portal_view *web, double opacity, portal_text *error)
 {
-    (void) web, (void) opacity;
-    return no_web(error);
+    const struct portal_web_object *object = page_of(web, error);
+    return object && object->set_opacity(web, opacity, error);
 }
 
 bool portal_web_create_window(portal_view *opener, portal_string target, void *request,
                               portal_view **view, portal_text *error)
 {
-    (void) opener, (void) target, (void) request, (void) view;
-    return no_web(error);
+    if (!page_of(opener, error))
+        return false;
+    window_asked.opener = opener;
+    window_asked.request = request;
+    bool made = portal_view_create(PORTAL_WEB, target, NULL, 0, view, error);
+    window_asked.opener = NULL;
+    window_asked.request = NULL;
+    return made;
 }
 
 bool portal_web_find(portal_view *web, portal_string text, bool backward, bool case_sensitive,
                      uint64_t token, portal_text *error)
 {
-    (void) web, (void) text, (void) backward, (void) case_sensitive, (void) token;
-    return no_web(error);
+    const struct portal_web_object *object = page_of(web, error);
+    return object && object->find(web, text, backward, case_sensitive, token, error);
 }
 
 bool portal_web_find_done(portal_view *web, portal_text *error)
 {
-    (void) web;
-    return no_web(error);
+    const struct portal_web_object *object = page_of(web, error);
+    return object && object->find_done(web, error);
 }
 
 bool portal_web_set_zoom(portal_view *web, double factor, portal_text *error)
 {
-    (void) web, (void) factor;
-    return no_web(error);
+    const struct portal_web_object *object = page_of(web, error);
+    return object && object->set_zoom(web, factor, error);
 }
 
+/* WPE WebKit has no print operation, nor anything to make a PDF of a
+   page's printed layout with. */
 bool portal_web_print(portal_view *web, const portal_string *file, portal_text *error)
 {
-    (void) web, (void) file;
-    return no_web(error);
+    (void) file;
+    return page_of(web, error)
+        && portal_linux_fail(error, "Portal cannot print a page on Linux: WPE WebKit, which "
+                                    "draws its pages, has no printing");
 }
 
 /* Message sockets, which carry the core's Rex connections: the portable

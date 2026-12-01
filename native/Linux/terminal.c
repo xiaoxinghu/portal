@@ -21,7 +21,7 @@
    opacity and its text size (config_text), applied when it is made and
    again at each change.  Without a theme, or with a light and a dark one,
    it follows the desktop's light or dark preference, which the XDG desktop
-   portal says (scheme_follow).  Ghostty's own key
+   portal says (portal_linux_desktop_dark).  Ghostty's own key
    bindings are cleared, but Copy and Paste: on Linux they are Control and
    Alt chords, which would take keys from the shell, and Portal sizes the
    text itself.  Copy and Paste are Control-Shift-C and Control-Shift-V, as
@@ -220,22 +220,7 @@ static bool reconfigure(struct terminal *terminal, portal_text *error)
     return true;
 }
 
-/* The desktop's light or dark preference. */
-
-static ghostty_color_scheme_e scheme_of(GVariant *value)
-{
-    /* 1 is dark; 0, no preference, and 2, light, are light. */
-    while (value && g_variant_is_of_type(value, G_VARIANT_TYPE_VARIANT)) {
-        GVariant *inner = g_variant_get_variant(value);
-        g_variant_unref(value);
-        value = inner;
-    }
-    bool dark = value && g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32)
-             && g_variant_get_uint32(value) == 1;
-    if (value)
-        g_variant_unref(value);
-    return dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT;
-}
+/* The desktop's light or dark preference (portal_linux_desktop_dark). */
 
 /* Whether TERMINAL's theme changes with the desktop's preference: the
    default's does, and a pair's. */
@@ -258,43 +243,17 @@ static void scheme_apply(ghostty_color_scheme_e scheme)
     }
 }
 
-static void setting_changed(GDBusConnection *bus, const gchar *sender, const gchar *path,
-                            const gchar *interface, const gchar *signal, GVariant *parameters,
-                            gpointer data)
+static void scheme_changed(bool dark)
 {
-    (void) bus, (void) sender, (void) path, (void) interface, (void) signal, (void) data;
-    const gchar *space = NULL, *key = NULL;
-    GVariant *value = NULL;
-    g_variant_get(parameters, "(&s&sv)", &space, &key, &value);
-    if (!g_strcmp0(space, "org.freedesktop.appearance") && !g_strcmp0(key, "color-scheme"))
-        scheme_apply(scheme_of(value));
-    else if (value)
-        g_variant_unref(value);
+    scheme_apply(dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT);
 }
 
-/* Ask the desktop portal for the preference, briefly, and follow it. */
+/* Take the desktop's preference, and follow it. */
 static void scheme_follow(void)
 {
-    app.scheme = GHOSTTY_COLOR_SCHEME_LIGHT;
-    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-    if (!bus)
-        return;
-    g_dbus_connection_signal_subscribe(bus, "org.freedesktop.portal.Desktop",
-                                       "org.freedesktop.portal.Settings", "SettingChanged",
-                                       "/org/freedesktop/portal/desktop",
-                                       "org.freedesktop.appearance", G_DBUS_SIGNAL_FLAGS_NONE,
-                                       setting_changed, NULL, NULL);
-    GVariant *reply = g_dbus_connection_call_sync(
-        bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Settings", "Read",
-        g_variant_new("(ss)", "org.freedesktop.appearance", "color-scheme"),
-        G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 250, NULL, NULL);
-    if (reply) {
-        GVariant *value = NULL;
-        g_variant_get(reply, "(v)", &value);
-        g_variant_unref(reply);
-        scheme_apply(scheme_of(value));
-    }
+    app.scheme = portal_linux_desktop_dark() ? GHOSTTY_COLOR_SCHEME_DARK
+                                             : GHOSTTY_COLOR_SCHEME_LIGHT;
+    portal_linux_desktop_listen(scheme_changed);
 }
 
 /* Ghostty's callbacks. */

@@ -338,6 +338,12 @@ static void test_json(void)
     CHECK(!portal_json_element(text("[]"), 0, &value));
     CHECK(!portal_json_element(text("[1,"), 1, &value));
     CHECK(!portal_json_element(text("{\"a\":1}"), 0, &value));
+    /* One object, and nothing after it. */
+    CHECK(portal_json_object(text(" {\"a\":[1,{\"b\":\"}\"}]} \n")));
+    CHECK(portal_json_object(text("{}")));
+    const char *objects[] = {"[]", "\"{}\"", "{} {}", "{\"a\":1", "{\"a\"}", "", "{},"};
+    for (size_t i = 0; i < sizeof objects / sizeof *objects; i++)
+        CHECK(!portal_json_object(text(objects[i])));
     const char *integers[] = {"1.5", "1e3", "01", "-", "", "9223372036854775808", "\"1\""};
     for (size_t i = 0; i < sizeof integers / sizeof *integers; i++)
         CHECK(!portal_json_integer(text(integers[i]), &number));
