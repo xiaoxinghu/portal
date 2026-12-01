@@ -789,8 +789,8 @@ order."
   "Return the methods that CONNECTION has asked the fake SERVER for, in order.
 Each is returned once: a later call returns those asked for since.  The
 asks a list of blocks makes of each block are left out: those for its
-status unless STATUSES, those for its processes unless STATUSES is
-`programs'.  A kill's ask for processes comes straight after its ask for
+status unless STATUSES, those for its processes and its reported
+directory unless STATUSES is `programs'.  A kill's ask for processes comes straight after its ask for
 the input mode, and stays."
   ;; Requests are answered in order, and reports written in order.
   (portal-rex-call connection "server.version")
@@ -808,8 +808,10 @@ the input mode, and stays."
                           (and (not statuses)
                                (equal method "com.superlogical.terminal.program_status"))
                           (and (not (eq statuses 'programs))
-                               (equal method "com.superlogical.terminal.process")
-                               (not (equal previous "com.superlogical.terminal.input_mode"))))))
+                               (or (equal method "com.superlogical.terminal.pwd")
+                                   (and (equal method "com.superlogical.terminal.process")
+                                        (not (equal previous
+                                                    "com.superlogical.terminal.input_mode"))))))))
                   methods)))
 
 (defun portal-rex-tests--shell (pid &optional depth)
@@ -1076,7 +1078,9 @@ FOREGROUND is the process's fields, nil for none."
                        "com.superlogical.terminal.program_status"
                        "com.superlogical.terminal.program_status"
                        "com.superlogical.terminal.process" "com.superlogical.terminal.process"
-                       "com.superlogical.terminal.process")))
+                       "com.superlogical.terminal.process"
+                       "com.superlogical.terminal.pwd" "com.superlogical.terminal.pwd"
+                       "com.superlogical.terminal.pwd")))
       ;; A block made later is asked once it has a buffer.
       (portal-fake-rex-command server :terminal "block:4"
                                :process (portal-rex-tests--shell 70 '(("vim" "vim"))))
@@ -1089,7 +1093,7 @@ FOREGROUND is the process's fields, nil for none."
       (should (equal (portal-rex-tests--program "*rex: work/notes*") "vim"))
       (should (equal (portal-rex-tests--asked server connection 'programs)
                      '("session.list_blocks" "com.superlogical.terminal.program_status"
-                       "com.superlogical.terminal.process"))))))
+                       "com.superlogical.terminal.process" "com.superlogical.terminal.pwd"))))))
 
 (ert-deftest portal-rex-a-blocks-program-follows-its-events ()
   (portal-rex-tests--with (server)
@@ -1179,7 +1183,8 @@ FOREGROUND is the process's fields, nil for none."
       (portal-rex-tests--settle connection)
       (should (get-buffer "*rex: work/later*"))
       (should (equal (portal-rex-tests--asked server connection 'programs)
-                     '("session.list_blocks" "com.superlogical.terminal.program_status"))))))
+                     '("session.list_blocks" "com.superlogical.terminal.program_status"
+                       "com.superlogical.terminal.pwd"))))))
 
 (ert-deftest portal-rex-a-shown-blocks-program-is-the-last-told ()
   ;; The native module describes a shown block's program from the same
@@ -1226,6 +1231,217 @@ FOREGROUND is the process's fields, nil for none."
                 (portal-rex-tests--settle connection)
                 (should-not (portal-rex-tests--program buffer)))
             (setq portal-view--target nil)))))))
+
+;;; Where a block is, before a window shows it
+
+(defmacro portal-rex-tests--with-directories (names &rest body)
+  "Run BODY with each symbol in NAMES bound to a new directory, true name.
+Each name is NAME's own with a space and an accent in it, so that a file
+URL must be decoded.  The directories are deleted afterwards."
+  (declare (indent 1))
+  `(let ,(mapcar (lambda (name)
+                   `(,name (directory-file-name
+                            (file-truename (make-temp-file ,(format "rex %s é" name) t)))))
+                 names)
+     (unwind-protect (progn ,@body)
+       ,@(mapcar (lambda (name) `(delete-directory ,name t)) names))))
+
+(defun portal-rex-tests--url (path &optional host)
+  "Return PATH as a file URL from HOST, by default this machine's name, encoded."
+  (concat "file://" (or host (system-name))
+          (replace-regexp-in-string
+           "[ é]" (lambda (character) (if (equal character " ") "%20" "%C3%A9")) path t t)))
+
+(defun portal-rex-tests--shell-in (pid directory &optional depth)
+  "Return a process reply for a zsh block, its shell PID, in DIRECTORY.
+DEPTH is as `portal-rex-tests--shell' takes it; each program runs there too."
+  (let ((process (portal-rex-tests--shell pid depth)))
+    (plist-put process :foreground
+               (plist-put (copy-sequence (plist-get process :foreground)) :cwd directory))))
+
+(defun portal-rex-tests--directory (buffer)
+  "Return BUFFER's directory, as its metadata gives it.
+BUFFER is a buffer or its name."
+  (plist-get (portal-terminal-metadata (get-buffer buffer)) :directory))
+
+(defun portal-rex-tests--reports (server block pwd)
+  "Make the fake SERVER's BLOCK say that its program reported PWD."
+  (portal-fake-rex-command server :block_event block :name "pwd_changed"
+                           :payload (list :pwd pwd :owner (list :pid 40 :name "zsh"))))
+
+(ert-deftest portal-rex-a-blocks-directory-is-known-before-it-is-shown ()
+  (portal-rex-tests--with-directories (project elsewhere)
+    (make-directory (expand-file-name ".git" project))
+    (portal-rex-tests--with (server)
+      (portal-fake-rex-command server :sessions [(:session_id "session:a" :label "work")])
+      (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "shell")
+                                (portal-rex-tests--block "2" "reported")
+                                (portal-rex-tests--block "3" "remote")
+                                (portal-rex-tests--block "4" "gone")
+                                (portal-rex-tests--block "5" "starting"))
+      ;; A shell in its project; one whose shell reported a directory, which
+      ;; wins over its process's; one that reported a directory from
+      ;; another machine, and is where its process is; one in a directory
+      ;; that is gone; one starting, with root's login in the foreground.
+      (portal-fake-rex-command server :terminal "block:1"
+                               :process (portal-rex-tests--shell-in 40 project))
+      (portal-fake-rex-command server :terminal "block:2"
+                               :process (portal-rex-tests--shell-in 50 project)
+                               :pwd (portal-rex-tests--url elsewhere "localhost"))
+      (portal-fake-rex-command server :terminal "block:3"
+                               :process (portal-rex-tests--shell-in 60 project)
+                               :pwd (portal-rex-tests--url elsewhere "build.example.com"))
+      (portal-fake-rex-command server :terminal "block:4"
+                               :process (portal-rex-tests--shell-in 70 "/nowhere/at/all"))
+      (let ((login '(:pid 79 :user_id 0 :user "root" :name "login" :path "/usr/bin/login"
+                     :cwd "/")))
+        (portal-fake-rex-command server :terminal "block:5"
+                                 :process (list :child login :foreground login
+                                                :last_exit :null)))
+      (let* ((connection (portal-rex-tests--connect server))
+             (buffers (mapcar (lambda (name) (portal-rex-block-buffer connection
+                                                                     (concat "block:" name)))
+                              '("1" "2" "3" "4" "5"))))
+        (portal-rex-tests--settle connection)
+        (should-not (cl-some (lambda (buffer) (buffer-local-value 'portal-view--target buffer))
+                             buffers))
+        ;; Straight after connecting, no window having shown any of them,
+        ;; each is where it is, as far as this machine can tell.
+        (should (equal (mapcar #'portal-rex-tests--directory buffers)
+                       (list (file-name-as-directory project)
+                             (file-name-as-directory elsewhere)
+                             (file-name-as-directory project)
+                             nil nil)))
+        (should (equal (mapcar (lambda (buffer)
+                                 (buffer-local-value 'portal-rex-block-directory buffer))
+                               buffers)
+                       (list project elsewhere project "/nowhere/at/all" nil)))
+        (should (equal (mapcar (apply-partially #'buffer-local-value 'default-directory)
+                               buffers)
+                       (list (file-name-as-directory project)
+                             (file-name-as-directory elsewhere)
+                             (file-name-as-directory project)
+                             (expand-file-name "~/") (expand-file-name "~/"))))
+        ;; A directory gives no block a project: its project is the one it
+        ;; was started in from Emacs, or given, as a terminal's is.
+        (should-not (cl-some (lambda (buffer)
+                               (plist-get (portal-terminal-metadata buffer) :project))
+                             buffers))
+        (should-not (portal-terminal-buffers project))
+        ;; Each block was asked once, beside its processes.
+        (should (equal (portal-rex-tests--asked server connection 'programs)
+                       (append '("session.attach_all" "session.list_blocks")
+                               (make-list 5 "com.superlogical.terminal.program_status")
+                               (make-list 5 "com.superlogical.terminal.process")
+                               (make-list 5 "com.superlogical.terminal.pwd"))))))))
+
+(ert-deftest portal-rex-a-blocks-directory-follows-its-events ()
+  (portal-rex-tests--with-directories (first second third)
+    (portal-rex-tests--with (server)
+      (portal-fake-rex-command server :terminal "block:fake-1"
+                               :process (portal-rex-tests--shell-in 40 first)
+                               :pwd (portal-rex-tests--url first))
+      ;; The answer is held back while the shell moves: it says the first
+      ;; directory, and comes after the event that overtook it.
+      (portal-fake-rex-command server :hold "com.superlogical.terminal.pwd")
+      (let* ((connection (portal-rex-tests--connect server))
+             (buffer (portal-rex-block-buffer connection "block:fake-1"))
+             changed
+             (portal-terminal--changed-functions
+              (list (lambda (state) (push (list (buffer-name) state) changed)))))
+        (portal-fake-rex-request server "com.superlogical.terminal.pwd")
+        (portal-rex-tests--settle connection)
+        ;; Until the shell's report comes, its process's directory.
+        (should (equal (portal-rex-tests--directory buffer) (file-name-as-directory first)))
+        (portal-rex-tests--reports server "block:fake-1" (portal-rex-tests--url second))
+        (portal-rex-tests--settle connection)
+        (should (equal (portal-rex-tests--directory buffer) (file-name-as-directory second)))
+        (portal-fake-rex-command server :release "com.superlogical.terminal.pwd")
+        (portal-rex-tests--settle connection)
+        (should (equal (portal-rex-tests--directory buffer) (file-name-as-directory second)))
+        (should (equal (buffer-local-value 'default-directory buffer)
+                       (file-name-as-directory second)))
+        ;; What lists terminals hears of each change, once.
+        (should (equal (nreverse changed)
+                       `((,(buffer-name buffer) (:program "zsh"))
+                         (,(buffer-name buffer) (:directory ,(file-name-as-directory first)))
+                         (,(buffer-name buffer) (:directory ,(file-name-as-directory second))))))
+        ;; A program running elsewhere does not move a block whose shell
+        ;; reports; a report from another machine is not taken.
+        (setq changed nil)
+        (portal-rex-tests--runs server "block:fake-1" :pid 41 :user_id 501 :name "vim"
+                                :argv0 "vim" :cwd third)
+        (portal-rex-tests--reports server "block:fake-1"
+                                   (portal-rex-tests--url third "build.example.com"))
+        (portal-rex-tests--settle connection)
+        (should (equal (portal-rex-tests--directory buffer) (file-name-as-directory second)))
+        (should (equal changed `((,(buffer-name buffer) (:program "vim")))))
+        ;; A plain path is taken as it is.
+        (portal-rex-tests--reports server "block:fake-1" third)
+        (portal-rex-tests--settle connection)
+        (should (equal (portal-rex-tests--directory buffer) (file-name-as-directory third)))
+        ;; A project assigned stays wherever the block goes.
+        (with-current-buffer buffer
+          (make-directory (expand-file-name ".git" first))
+          (let ((inhibit-message t)) (portal-terminal-set-project first))
+          (portal-rex-tests--reports server "block:fake-1" second)
+          (portal-rex-tests--settle connection)
+          (should (equal (portal-terminal-metadata)
+                         (list :name (buffer-name) :project (file-name-as-directory first)
+                               :directory (file-name-as-directory second) :title nil
+                               :program "vim" :progress nil :exited nil :quick nil
+                               :status nil))))))))
+
+(ert-deftest portal-rex-a-blocks-directory-follows-its-process-until-reported ()
+  (portal-rex-tests--with-directories (first second)
+    (portal-rex-tests--with (server)
+      (portal-fake-rex-command server :terminal "block:fake-1"
+                               :process (portal-rex-tests--shell-in 40 first))
+      (let* ((connection (portal-rex-tests--connect server))
+             (buffer (portal-rex-block-buffer connection "block:fake-1")))
+        (portal-rex-tests--settle connection)
+        (should (equal (portal-rex-tests--directory buffer) (file-name-as-directory first)))
+        ;; A plain cd sends only its process, in its new directory.
+        (portal-rex-tests--runs server "block:fake-1" :pid 40 :user_id 501 :name "zsh"
+                                :argv0 "-zsh" :cwd second)
+        (portal-rex-tests--settle connection)
+        (should (equal (portal-rex-tests--directory buffer) (file-name-as-directory second)))
+        ;; Nothing in the foreground, or root's login, leaves it there.
+        (portal-rex-tests--runs server "block:fake-1")
+        (portal-rex-tests--runs server "block:fake-1" :pid 39 :user_id 0 :name "login"
+                                :cwd "/")
+        (portal-rex-tests--settle connection)
+        (should (equal (portal-rex-tests--directory buffer) (file-name-as-directory second)))))))
+
+(ert-deftest portal-rex-a-blocks-directory-when-the-server-cannot-say ()
+  (portal-rex-tests--with-directories (first)
+    (portal-rex-tests--with (server)
+      ;; A server without the method: each block is where its process is,
+      ;; nothing is said, and a block made later is not asked.
+      (portal-fake-rex-command server :sessions [(:session_id "session:a" :label "work")])
+      (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "shell"))
+      (portal-fake-rex-command server :terminal "block:1"
+                               :process (portal-rex-tests--shell-in 40 first)
+                               :pwd (portal-rex-tests--url "/tmp"))
+      (portal-fake-rex-command server :error "com.superlogical.terminal.pwd"
+                               :code "method_not_found"
+                               :message "method not found: \"pwd\"" :status 404)
+      (let (connection)
+        (should (equal (portal-rex-tests--messages
+                         (setq connection (portal-rex-tests--connect server))
+                         (portal-rex-tests--settle connection))
+                       ""))
+        (should (equal (portal-rex-tests--directory "*rex: work/shell*")
+                       (file-name-as-directory first)))
+        (portal-rex-tests--asked server connection)
+        (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "shell")
+                                  (portal-rex-tests--block "2" "later"))
+        (portal-rex-tests--session-event server "a" "block_created" :block_id "block:2")
+        (portal-rex-tests--settle connection)
+        (should (get-buffer "*rex: work/later*"))
+        (should (equal (portal-rex-tests--asked server connection 'programs)
+                       '("session.list_blocks" "com.superlogical.terminal.program_status"
+                         "com.superlogical.terminal.process")))))))
 
 (ert-deftest portal-rex-buffers-follow-blocks ()
   (portal-rex-tests--with (server)
@@ -1475,7 +1691,8 @@ FOREGROUND is the process's fields, nil for none."
                        (cl-remove-if
                         (lambda (method)
                           (member method '("com.superlogical.terminal.program_status"
-                                           "com.superlogical.terminal.process")))
+                                           "com.superlogical.terminal.process"
+                                           "com.superlogical.terminal.pwd")))
                         (mapcar (lambda (report)
                                   (plist-get (plist-get report :request) :method))
                                 (cl-remove-if-not

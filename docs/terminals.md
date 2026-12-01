@@ -190,7 +190,7 @@ too, from the moment Emacs connects, whether or not a window has shown it
 yet: it is listed, chosen and cycled to like the others, and showing it
 opens its view. Its details come from its server, as
 [the Rex guide](rex.md#a-blocks-details) says; until a window first shows
-it, Portal knows only its name, project, program and status.
+it, Portal knows only its name, project, directory, program and status.
 
 `(portal-terminal-start DIRECTORY PROGRAM ARGUMENTS NAME)` runs PROGRAM with
 literal ARGUMENTS in a new terminal, optionally named NAME, and shows it with

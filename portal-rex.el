@@ -152,9 +152,11 @@ they were last taken from, or nil: an event no later is in them.")
   (status-asked nil
                 :documentation "The IDs of the blocks asked for their status since attaching,
 or t once the server has said it has no such method.")
-  (programs-asked nil
-                  :documentation "The IDs of the blocks asked for their processes since
-attaching, or t once the server has said it has no such method.")
+  (asked nil
+         :documentation "What each listed block has been asked since attaching, as
+\(METHOD . IDS) for each of a terminal's methods, such as \"process\": the
+IDs of the blocks asked, or t once the server has said it has no such
+method.")
   (reason nil :documentation "Why it ended, once it has, when anything said."))
 
 (defvar portal-rex--connections nil
@@ -594,10 +596,11 @@ returns what the session is called now.")
 (defvar-local portal-rex-block-directory nil
   "The directory of this buffer's block on its Rex server's machine, or nil.
 It is the last directory the block's program reported, or, until one
-does, that of its foreground process; nil until the buffer is first
-shown.  On this machine's server it is also the buffer's `default-directory',
-as a terminal's directory is.  A block on another machine would keep its
-path here alone, leaving `default-directory' as it is.")
+does, that of its foreground process; nil until the server has said
+either, shown or not.  On this machine's server it is also the buffer's
+`default-directory', as a terminal's directory is.  A block on another
+machine would keep its path here alone, leaving `default-directory' as
+it is.")
 
 (defvar-local portal-rex--block-label nil
   "The label of this buffer's block, as its server last gave it.")
@@ -875,7 +878,7 @@ was killed by hand."
               (portal-rex--rename-buffer buffer label)))))
         (portal-rex--untangle-names connection session-id)
         (portal-rex--ask-statuses connection session-id)
-        (portal-rex--ask-programs connection session-id)
+        (portal-rex--ask-details connection session-id)
         ;; A placeholder whose block was not listed waits for nothing.
         (portal-rex--give-up connection (lambda (record)
                                           (equal (alist-get 'session record) session-id)))))
@@ -932,7 +935,7 @@ An event of a session that the connection does not know is left alone:
               (portal-rex--list-blocks connection session-id))
              ("block_event"
               (portal-rex--status-event connection changed (plist-get event :seq))
-              (portal-rex--process-event connection changed (plist-get event :seq)))
+              (portal-rex--details-event connection changed (plist-get event :seq)))
              ("block_closed"
               (when-let* ((block-id (plist-get changed :block_id)))
                 (portal-rex--kill-buffer connection block-id)
@@ -1088,73 +1091,160 @@ its program, which Emacs follows for every block.  On
           portal-rex--in-use nil)))
 (add-hook 'portal-view-close-hook #'portal-rex--view-closed)
 
-;; A block's program is known whether a window has shown it or not: each
-;; listed block is asked for its processes once, as it is for its status,
-;; and its `process_changed' events are followed from then on.  Only the
-;; foreground's label is taken.  A shown block's terminal follows the same
-;; events, and whichever told of the program last is kept.
+;; A block's program and directory are known whether a window has shown it
+;; or not: each listed block is asked for its processes and for the
+;; directory its program reported once, as it is for its status, and its
+;; `process_changed' and `pwd_changed' events are followed from then on.
+;; Only the foreground's label and working directory are taken.  The
+;; directory is the shown block's: the last one reported from this
+;; machine, and until one is, the foreground's.  A shown block's terminal
+;; follows the same events, and whichever told last is kept.
 
 (defvar-local portal-rex--program-seq nil
-  "The seq of what this block's program was last taken from, or nil.
+  "The seq of what this block's processes were last taken from, or nil.
 A message older than it says nothing new.")
 
-(defun portal-rex--ask-programs (connection session-id)
-  "Ask CONNECTION's server for the processes of SESSION-ID's blocks not asked yet.
-Only the blocks with buffers are asked, once since attaching.  Nothing
-waits for the answers."
-  (let ((asked (portal-rex-connection-programs-asked connection)))
-    (unless (or (eq asked t) (not (portal-rex-live-p connection)))
+(defvar-local portal-rex--pwd-seq nil
+  "The seq of what this block's reported directory was last taken from, or nil.")
+
+(defvar-local portal-rex--reported-directory nil
+  "The last directory this block's program reported from this machine, or nil.")
+
+(defvar-local portal-rex--foreground-directory nil
+  "The working directory of this block's foreground process, or nil.")
+
+(defun portal-rex--ask-details (connection session-id)
+  "Ask CONNECTION's server what SESSION-ID's blocks run, and where.
+Each block with a buffer is asked for its processes and its reported
+directory, once each since attaching.  Nothing waits for the answers."
+  (portal-rex--ask-each connection session-id "process" #'portal-rex--take-process)
+  (portal-rex--ask-each connection session-id "pwd" #'portal-rex--take-pwd))
+
+(defun portal-rex--ask-each (connection session-id method take)
+  "Ask CONNECTION's server METHOD of each of SESSION-ID's blocks not asked it yet.
+METHOD is a terminal's, such as \"process\".  TAKE is called with
+CONNECTION, the block's ID, the answer's payload and its seq.  A server
+without the method is not asked it again until Emacs attaches again,
+and says nothing; any other failure leaves what it would have told
+unknown."
+  (let ((asked (or (assoc method (portal-rex-connection-asked connection))
+                   (car (push (list method) (portal-rex-connection-asked connection))))))
+    (unless (or (eq (cdr asked) t) (not (portal-rex-live-p connection)))
       (dolist (buffer (portal-rex-buffers connection session-id))
         (let ((block-id (buffer-local-value 'portal-rex-block-id buffer)))
-          (unless (member block-id asked)
-            (push block-id asked)
+          (unless (member block-id (cdr asked))
+            (push block-id (cdr asked))
             (portal-rex--request
-             connection "com.superlogical.terminal.process"
+             connection (concat "com.superlogical.terminal." method)
              (list :session_id session-id :block_id block-id :args nil)
-             (lambda (response) (portal-rex--program-answer connection block-id response))))))
-      (setf (portal-rex-connection-programs-asked connection) asked))))
+             (lambda (response)
+               (let ((failure (plist-get response :error)))
+                 (cond
+                  ((equal (plist-get failure :code) "method_not_found")
+                   (setcdr asked t))
+                  (failure)
+                  (t (funcall take connection block-id (plist-get response :payload)
+                              (plist-get response :seq)))))))))))))
 
-(defun portal-rex--program-answer (connection block-id response)
-  "Take the program of the block BLOCK-ID that RESPONSE gives, on CONNECTION.
-A server without the method leaves every block's program unknown until
-a window shows it, saying nothing, and is not asked again until Emacs
-attaches again.  Any other failure leaves the program unknown too."
-  (let ((failure (plist-get response :error)))
-    (cond
-     ((equal (plist-get failure :code) "method_not_found")
-      (setf (portal-rex-connection-programs-asked connection) t))
-     (failure)
-     (t (portal-rex--take-program connection block-id (plist-get response :payload)
-                                  (plist-get response :seq))))))
-
-(defun portal-rex--process-event (connection fields seq)
-  "Take the program that a block's event, with FIELDS, says is in its foreground.
+(defun portal-rex--details-event (connection fields seq)
+  "Take what a block's event, with FIELDS, says it runs or where it is.
 The event came on CONNECTION with SEQ.  Any other event is ignored."
   (let ((block-id (plist-get fields :block_id))
         (payload (plist-get fields :payload)))
-    (when (and (equal (plist-get fields :name) "process_changed")
-               (equal (plist-get fields :creator_name) "com.superlogical.terminal")
+    (when (and (equal (plist-get fields :creator_name) "com.superlogical.terminal")
                (stringp block-id) (consp payload))
-      (portal-rex--take-program connection block-id payload seq))))
+      (pcase (plist-get fields :name)
+        ("process_changed" (portal-rex--take-process connection block-id payload seq))
+        ("pwd_changed" (portal-rex--take-pwd connection block-id payload seq))))))
 
-(defun portal-rex--take-program (connection block-id process seq)
+(defun portal-rex--older-p (seq last)
+  "Return non-nil if a message with SEQ is older than one with LAST."
+  (and (integerp seq) (integerp last) (< seq last)))
+
+(defun portal-rex--take-process (connection block-id process seq)
   "Give CONNECTION's block BLOCK-ID the program in the foreground of PROCESS.
 PROCESS is a `process' reply or a `process_changed' event's payload,
-which came with SEQ.  One older than what the program was last taken
-from is ignored, and so is any once the block's program has exited."
+which came with SEQ.  One older than what the processes were last taken
+from is ignored.  The foreground's working directory is taken too; its
+program is not once the block's program has exited."
   (when-let* ((buffer (portal-rex-block-buffer connection block-id)))
     (with-current-buffer buffer
-      (unless (or portal-terminal--exited
-                  (and (integerp seq) (integerp portal-rex--program-seq)
-                       (< seq portal-rex--program-seq)))
+      (unless (portal-rex--older-p seq portal-rex--program-seq)
         (when (integerp seq)
           (setq portal-rex--program-seq seq))
-        (let ((program (portal-rex--program process)))
-          (unless (equal program portal-terminal--program)
-            (setq portal-terminal--program program)
-            (force-mode-line-update)
-            (run-hook-with-args 'portal-terminal--changed-functions
-                                (list :program program))))))))
+        (unless portal-terminal--exited
+          (let ((program (portal-rex--program process)))
+            (unless (equal program portal-terminal--program)
+              (setq portal-terminal--program program)
+              (force-mode-line-update)
+              (run-hook-with-args 'portal-terminal--changed-functions
+                                  (list :program program)))))
+        (let ((cwd (plist-get (portal-rex--foreground process) :cwd)))
+          (when (and (stringp cwd) (string-prefix-p "/" cwd))
+            (setq portal-rex--foreground-directory cwd)
+            (portal-rex--place)))))))
+
+(defun portal-rex--take-pwd (connection block-id pwd seq)
+  "Give CONNECTION's block BLOCK-ID the directory that PWD says was reported.
+PWD is a `pwd' reply or a `pwd_changed' event's payload, which came with
+SEQ.  One older than what the directory was last taken from is ignored,
+and so is a directory reported from another machine."
+  (when-let* ((buffer (portal-rex-block-buffer connection block-id)))
+    (with-current-buffer buffer
+      (let ((reported (plist-get pwd :pwd)))
+        (unless (or (not (stringp reported))
+                    (portal-rex--older-p seq portal-rex--pwd-seq))
+          (when (integerp seq)
+            (setq portal-rex--pwd-seq seq))
+          (when-let* ((path (portal-rex--local-path reported)))
+            (setq portal-rex--reported-directory path)
+            (portal-rex--place)))))))
+
+(defun portal-rex--place ()
+  "Give this block's buffer the directory its block is in, as far as known.
+That is the last one its program reported, and until one is, its
+foreground's.  It becomes the terminal's directory and the buffer's
+`default-directory' only if it is an existing directory on this machine;
+the block's project stays as it is."
+  (when-let* ((path (or portal-rex--reported-directory portal-rex--foreground-directory)))
+    (setq portal-rex-block-directory path)
+    (when-let* ((directory (portal-terminal--local-directory path))
+                ((not (equal directory portal-terminal--directory))))
+      (setq portal-terminal--directory directory
+            default-directory directory
+            list-buffers-directory directory)
+      (run-hook-with-args 'portal-terminal--changed-functions (list :directory directory)))))
+
+(defun portal-rex--local-path (pwd)
+  "Return PWD, a directory a block's program reported, as a path on this machine.
+That is an absolute path as it is, or a file URL whose host is empty,
+localhost or this machine's name, percent-decoded.  Nil for any other,
+such as a URL from a shell reached by ssh."
+  (let ((case-fold-search t))
+    (cond
+     ((string-prefix-p "/" pwd) pwd)
+     ((string-match "\\`file://\\([^/]*\\)\\(/\\(?:.\\|\n\\)*\\)\\'" pwd)
+      (let ((host (match-string 1 pwd))
+            (path (match-string 2 pwd)))
+        (when (portal-rex--this-host-p host)
+          (let ((decoded (decode-coding-string
+                          (replace-regexp-in-string
+                           "%[[:xdigit:]][[:xdigit:]]"
+                           (lambda (escape)
+                             (unibyte-string (string-to-number (substring escape 1) 16)))
+                           (encode-coding-string path 'utf-8 t) t t)
+                          'utf-8)))
+            (unless (string-search "\0" decoded)
+              decoded))))))))
+
+(defun portal-rex--this-host-p (host)
+  "Return non-nil if HOST, from a file URL, names this machine.
+It may be empty, localhost, or this machine's name, either with or
+without \".local\"."
+  (let ((bare (lambda (name) (string-remove-suffix ".local" (downcase name)))))
+    (or (string-empty-p host)
+        (string-equal-ignore-case host "localhost")
+        (equal (funcall bare host) (funcall bare (system-name))))))
 
 ;;; Ending a block
 
@@ -1178,15 +1268,22 @@ That is Rex's own label for it: its script, else its argv0 without a
 login shell's \"-\", else its name, as a file name without directory.
 Root's login names no program: it stands in the foreground for a block
 that is starting, or for a program the shell `exec'ed."
-  (when-let* ((foreground (plist-get process :foreground))
-              ((consp foreground))
-              ((not (and (equal (plist-get foreground :name) "login")
-                         (eql (plist-get foreground :user_id) 0))))
+  (when-let* ((foreground (portal-rex--foreground process))
               (label (seq-find (lambda (value) (and (stringp value) (not (string-empty-p value))))
                                (list (plist-get foreground :script)
                                      (string-remove-prefix "-" (or (plist-get foreground :argv0) ""))
                                      (plist-get foreground :name)))))
     (file-name-nondirectory label)))
+
+(defun portal-rex--foreground (process)
+  "Return the process in the foreground of PROCESS, a `process' reply, or nil.
+Nil too for root's login, which stands in the foreground for a block
+that is starting, or for a program the shell `exec'ed."
+  (let ((foreground (plist-get process :foreground)))
+    (and (consp foreground)
+         (not (and (equal (plist-get foreground :name) "login")
+                   (eql (plist-get foreground :user_id) 0)))
+         foreground)))
 
 (defun portal-rex--idle-p (mode process)
   "Return non-nil if MODE and PROCESS say a block's shell waits at its prompt.
@@ -1991,7 +2088,7 @@ Each session is asked for its blocks, which makes their buffers."
             ;; Nothing is replayed after a loss, and a new attachment counts
             ;; its events from 1: each block is asked again.
             (portal-rex-connection-status-asked connection) nil
-            (portal-rex-connection-programs-asked connection) nil
+            (portal-rex-connection-asked connection) nil
             (portal-rex-connection-inbox connection)
             (nconc (cl-delete-if-not (lambda (event) (> (or (plist-get event :seq) 0) seq))
                                      held)
@@ -2000,7 +2097,8 @@ Each session is asked for its blocks, which makes their buffers."
                (portal-rex-connection-statuses connection))
       (dolist (buffer (portal-rex-buffers connection))
         (with-current-buffer buffer
-          (setq portal-rex--program-seq nil)))
+          (setq portal-rex--program-seq nil
+                portal-rex--pwd-seq nil)))
       ;; Back after a loss: the blocks of sessions that went, as on a
       ;; server that restarted, go too.
       (dolist (buffer (portal-rex-buffers connection))
