@@ -308,6 +308,9 @@ struct page {
     double zoom, opacity;
     WebKitUserScript *opacity_script;
     char *document;
+    /* WebKit's thread's: the URLs of links its document is about to
+       follow to download (download_link). */
+    GSList *downloading;
     /* WebKit's thread's: its downloads running; and finding, the finds
        waiting their turn, the one running, and the finding they belong to,
        which each commit and each end of finding starts anew. */
@@ -997,6 +1000,7 @@ static void web_load_changed(WebKitWebView *web, WebKitLoadEvent event, gpointer
         page->provisional = false;
         g_free(page->document);
         page->document = g_strdup(url);
+        g_slist_free_full(g_steal_pointer(&page->downloading), g_free);
         /* A find never runs on a page it was not asked of. */
         finding_anew(page, true);
     }
@@ -1067,11 +1071,30 @@ static struct page *page_on_webkit(uint64_t serial)
    gets is the main frame's.  The script checks that it is a JSON object,
    with its own JSON, which the page cannot replace, and posts it with its
    type. */
+/* WPE WebKit does not say either that a navigation is a link's with a
+   download attribute, which WebKit downloads once the navigation is
+   allowed; the core lets a hosted app download where it would send the app
+   elsewhere.  So the same script says which link is about to be followed
+   to download, clicked in the document or made and clicked out of it, as
+   a page saving what it made does, and the relay passes it on before the
+   navigation is asked about (web_decide).  Only the page's own markup says
+   so, as on macOS, and it can only make a navigation a download. */
 static const char bridge_script[] =
     "window.portalBridge = {"
     "  postMessage: (message) => document.dispatchEvent("
     "    new CustomEvent('portal-bridge-message', {detail: JSON.stringify(message)})),"
-    "};";
+    "};"
+    "(() => {"
+    "  const say = (anchor) => {"
+    "    if (anchor && anchor.hasAttribute('download') && anchor.href)"
+    "      document.dispatchEvent(new CustomEvent('portal-download-link', {detail: anchor.href}));"
+    "  };"
+    "  const click = HTMLAnchorElement.prototype.click;"
+    "  HTMLAnchorElement.prototype.click = function () { say(this); return click.call(this); };"
+    "  addEventListener('click', (event) => {"
+    "    if (event.target instanceof Element) say(event.target.closest('a[download]'));"
+    "  }, true);"
+    "})();";
 static const char bridge_relay[] =
     "document.addEventListener('portal-bridge-message', (event) => {"
     "  let value;"
@@ -1079,7 +1102,26 @@ static const char bridge_relay[] =
     "  if (!value || typeof value !== 'object' || Array.isArray(value)) return;"
     "  window.webkit.messageHandlers.portal.postMessage("
     "    [JSON.stringify(value), typeof value.type === 'string' ? value.type : '']);"
+    "});"
+    "document.addEventListener('portal-download-link', (event) => {"
+    "  if (typeof event.detail === 'string')"
+    "    window.webkit.messageHandlers.portalDownload.postMessage(event.detail);"
     "});";
+
+/* A link the page is about to follow to download URL: the navigation to
+   it is asked about as a download, once. */
+static void download_link(WebKitUserContentManager *manager, JSCValue *value, gpointer data)
+{
+    (void) manager;
+    struct page *page = data;
+    if (!jsc_value_is_string(value))
+        return;
+    char *url = jsc_value_to_string(value);
+    if (g_slist_find_custom(page->downloading, url, (GCompareFunc) strcmp))
+        g_free(url);
+    else
+        page->downloading = g_slist_prepend(page->downloading, url);
+}
 
 struct message {
     uint64_t serial;
@@ -1286,7 +1328,7 @@ struct decided {
     uint64_t serial;
     WebKitPolicyDecision *decision; /* WebKit's thread's reference. */
     char *url;
-    bool response, main_frame, showable, attachment;
+    bool response, main_frame, showable, attachment, download;
     portal_navigation answer;
     bool gone;
 };
@@ -1329,7 +1371,8 @@ static gboolean decide_on_main(gpointer data)
     } else {
         portal_string target = target_of(view), url = borrowed(decided->url);
         decided->answer = !decided->response || decided->main_frame
-                              ? host->navigating(target, url, decided->main_frame, false)
+                              ? host->navigating(target, url, decided->main_frame,
+                                                 decided->download)
                               : PORTAL_NAVIGATION_ALLOW;
         if (decided->response && decided->answer == PORTAL_NAVIGATION_ALLOW)
             decided->answer = host->responding(target, decided->showable, decided->attachment);
@@ -1386,6 +1429,12 @@ static gboolean web_decide(WebKitWebView *web, WebKitPolicyDecision *decision,
             || (webkit_navigation_action_get_navigation_type(action)
                     == WEBKIT_NAVIGATION_TYPE_LINK_CLICKED
                 && webkit_navigation_action_is_user_gesture(action));
+        GSList *link = g_slist_find_custom(page->downloading, decided->url, (GCompareFunc) strcmp);
+        if (link) {
+            decided->download = true;
+            g_free(link->data);
+            page->downloading = g_slist_delete_link(page->downloading, link);
+        }
     }
     if (!decided->url)
         decided->url = g_strdup("");
@@ -1984,6 +2033,10 @@ static WebKitUserContentManager *page_content(struct page *page)
                          page);
         add_script(content, bridge_script, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, NULL);
         add_script(content, bridge_relay, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, "portal-bridge");
+        webkit_user_content_manager_register_script_message_handler(content, "portalDownload",
+                                                                    "portal-bridge");
+        g_signal_connect(content, "script-message-received::portalDownload",
+                         G_CALLBACK(download_link), page);
         webkit_user_content_manager_register_script_message_handler(content, "portalFollow",
                                                                     "portal-links");
         g_signal_connect(content, "script-message-received::portalFollow",
@@ -2149,6 +2202,7 @@ static void page_free(struct page *page)
     g_free(page->title);
     g_free(page->error);
     g_free(page->document);
+    g_slist_free_full(page->downloading, g_free);
     g_free(page);
 }
 

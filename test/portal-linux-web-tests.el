@@ -947,6 +947,56 @@ running when its page closes is cancelled, and leaves no file."
         (portal-linux-web--stop server)
         (delete-directory directory t)))))
 
+(ert-deftest portal-linux-gui-web-hosted-page-downloads-what-it-makes ()
+  :tags '(:gui)
+  "A hosted app's link to download what it made, a blob of its own, downloads
+it, from the document or made and clicked out of it, rather than leaving
+the app for the browser."
+  (skip-unless (getenv "PORTAL_TEST_BROWSER"))
+  (portal-linux-web--with
+    (let* ((directory (make-temp-file "portal-linux-web-downloads-" t))
+           (portal-web-download-directory directory)
+           (server (portal-linux-web--serve
+                    `(("/app.html" . "<!doctype html><title>app</title>
+<style>#link,#made{position:fixed;left:40px;font-size:30px;line-height:40px}
+#link{top:20px}#made{top:100px}</style>
+<a id=link download=linked.txt>Linked</a><span id=made>Made</span>
+<script>
+const url = (text) => URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
+link.href = url('Linked');
+made.onclick = () => {
+  const anchor = document.createElement('a');
+  anchor.download = 'made.txt';
+  anchor.href = url('Made');
+  anchor.click();
+};
+</script>")))))
+      (unwind-protect
+          (progn
+            (portal--web-download-directory directory)
+            (let* ((before (portal-linux-web--opened))
+                   (target (portal-linux-web--open (portal-linux-web--address server "/app.html")
+                                                   '(:hosted t)))
+                   (window (selected-window))
+                   (url (portal-linux-gui--get :url target)))
+              (cl-flet ((saved (name text)
+                          (let ((file (expand-file-name name directory)))
+                            (portal-linux-gui--wait
+                             (lambda () (and (file-exists-p file)
+                                             (equal (with-temp-buffer
+                                                      (insert-file-contents file)
+                                                      (buffer-string))
+                                                    text)))))))
+                (portal-linux-web--click window 60 40)
+                (saved "linked.txt" "Linked")
+                (portal-linux-web--click window 60 120)
+                (saved "made.txt" "Made"))
+              (portal-linux-gui--pause 0.3)
+              (should (equal (portal-linux-web--opened) before))
+              (should (equal (portal-linux-gui--get :url target) url))))
+        (portal-linux-web--stop server)
+        (delete-directory directory t)))))
+
 (ert-deftest portal-linux-gui-web-page-says-what-linux-lacks ()
   :tags '(:gui)
   "Printing fails, saying so; a page's camera and microphone are refused,
