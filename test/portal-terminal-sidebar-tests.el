@@ -991,6 +991,46 @@ as `face-font' gives it; a character not in it has no font."
         (should (equal (get-text-property (point-min) 'help-echo)
                        "Not a list of entries: nonsense"))))))
 
+;; Entries may choose terminals by what Portal follows, and a row may say
+;; it with a face alone: either change draws the sidebar afresh.
+(ert-deftest portal-terminal-sidebar-follows-what-its-functions-read ()
+  (portal-sidebar-test--environment
+    (let* ((file (current-buffer))
+           (agent (portal-sidebar-test--open "one/app" "agent"))
+           (shell (portal-sidebar-test--open "two/app" "shell"))
+           (portal-terminal-sidebar-entries-function
+            (lambda ()
+              (seq-filter (lambda (buffer)
+                            (equal (plist-get (portal-terminal-metadata buffer) :program)
+                                   "/opt/bin/claude"))
+                          (portal-terminal-buffers))))
+           (portal-terminal-sidebar-row-function
+            (lambda (buffer)
+              (list :label (propertize "row" 'face
+                                       (if (plist-get (portal-terminal-metadata buffer) :title)
+                                           'bold
+                                         'italic))))))
+      (ignore shell)
+      (switch-to-buffer file)
+      (portal-terminal-sidebar)
+      (should (equal (portal-sidebar-test--lines) '(" No terminals")))
+      ;; A program the entries choose by starts in a terminal they left out.
+      (portal-fake-native-report (buffer-local-value 'portal-view--target agent)
+                                 :program "/opt/bin/claude")
+      (portal-sidebar-test--settle)
+      (should (equal (portal-sidebar-test--rows) '("row")))
+      (let ((face (lambda ()
+                    (with-current-buffer portal-terminal-sidebar--name
+                      (goto-char (point-min))
+                      (search-forward "row")
+                      (get-text-property (match-beginning 0) 'face)))))
+        (should (eq (funcall face) 'italic))
+        ;; The row's text stays the same; only its face changes.
+        (portal-fake-native-report (buffer-local-value 'portal-view--target agent)
+                                   :title "Working")
+        (portal-sidebar-test--settle)
+        (should (eq (funcall face) 'bold))))))
+
 (defconst portal-sidebar-test--guide
   (expand-file-name "../docs/terminals.md"
                     (file-name-directory (or load-file-name

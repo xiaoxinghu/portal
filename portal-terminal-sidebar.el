@@ -295,9 +295,9 @@ the group's `:folded', which says how a group not here is drawn.")
 
 (defvar-local portal-terminal-sidebar--drawn nil
   "The terminals there were when the sidebar was last drawn, folded ones too.
-Each is (BUFFER NAME ROW PROJECT DIRECTORY): its buffer's name, the
-parts of its row, nil for a terminal not listed, and its project and
-directory then.")
+Each is (BUFFER NAME ROW PROJECT DIRECTORY PROGRAM): its buffer's name,
+the parts of its row, nil for a terminal not listed, and its project,
+directory and program then.")
 
 (defvar-local portal-terminal-sidebar--hidden nil
   "The terminals folded away when the sidebar was last drawn.
@@ -667,10 +667,12 @@ That of the narrowest window showing it, less a column at the right."
 
 (defun portal-terminal-sidebar--facts (buffer row)
   "Return what the sidebar notes of terminal BUFFER as it draws it, ROW its row.
-That is (NAME ROW PROJECT DIRECTORY): a change to any of them draws the
-sidebar afresh."
+That is (NAME ROW PROJECT DIRECTORY PROGRAM): a change to any of them,
+a face of the row's too, draws the sidebar afresh.  The program is noted
+for a terminal the entries left out, which they may list by it."
   (with-current-buffer buffer
-    (list (buffer-name) row portal-terminal--project portal-terminal--directory)))
+    (list (buffer-name) row portal-terminal--project portal-terminal--directory
+          (portal-terminal-sidebar--program buffer))))
 
 (defun portal-terminal-sidebar--find (item)
   "Return where ITEM's lines start in the sidebar, or nil."
@@ -1003,14 +1005,14 @@ window shows it; hidden, it is drawn when it is shown again."
   (portal-terminal-sidebar--schedule))
 
 (defun portal-terminal-sidebar--terminal-changed (_state)
-  "Draw the sidebar afresh if this terminal is new to it, or its row would change.
-So would it for a new project or directory, which its entries may group
-by.  On `portal-terminal--changed-functions', which also runs as a
-terminal starts."
+  "Draw the sidebar afresh if this terminal is new to it or its row changed.
+So it does for a new project, directory or program, which its entries
+may group or choose by.  On `portal-terminal--changed-functions', which
+also runs as a terminal starts."
   (unless portal-terminal--quick-root
     (let ((entry (portal-terminal-sidebar--drawn-entry (current-buffer))))
       (unless (and entry
-                   (equal (cdr entry)
+                   (equal-including-properties (cdr entry)
                           (portal-terminal-sidebar--facts
                            (current-buffer)
                            (and (nth 2 entry) (portal-terminal-sidebar--row (current-buffer))))))
