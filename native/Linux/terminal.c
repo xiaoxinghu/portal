@@ -79,6 +79,7 @@ struct terminal {
     guint sampler; /* Samples the foreground program each second. */
     /* The pane, as the view last told it. */
     int32_t width, height, scale;
+    bool shown;
     /* The keys that are down, for telling a repeat from a press. */
     guint16 down[16];
     size_t down_count;
@@ -888,11 +889,14 @@ static void fed_place(struct fed *fed, portal_pane_rect rect)
     double scale = fed->scale > 0 ? fed->scale : 1;
     uint32_t width = (uint32_t) ceil(rect.width * scale - 1e-6);
     uint32_t height = (uint32_t) ceil(rect.height * scale - 1e-6);
+    bool same_place = fed->placed && fed->rect.x == rect.x && fed->rect.top == rect.top
+                   && fed->rect.from_bottom == rect.from_bottom;
     fed->rect = rect;
     fed->placed = true;
     if (!width || !height)
         return;
-    if (terminal->surface && (width != fed->surface_width || height != fed->surface_height))
+    bool sized = width != fed->surface_width || height != fed->surface_height;
+    if (terminal->surface && sized)
         ghostty_surface_set_size(terminal->surface, width, height);
     fed->surface_width = width;
     fed->surface_height = height;
@@ -905,6 +909,11 @@ static void fed_place(struct fed *fed, portal_pane_rect rect)
                                                        .width = (int32_t) width,
                                                        .height = (int32_t) height,
                                                        .from_bottom = rect.from_bottom});
+    /* Hyprland applies a viewport's new destination size only with a buffer
+       (SurfaceState::updateFrom copies size only when a buffer is attached),
+       so ask Ghostty for a frame when the cut changes without a resize. */
+    if (terminal->surface && terminal->shown && !sized && !same_place)
+        ghostty_surface_draw(terminal->surface);
 }
 
 /* What the surface tells, on Ghostty's IO thread. */
@@ -1169,7 +1178,14 @@ static void terminal_configure(void *content, int32_t width, int32_t height, int
                                bool shown)
 {
     struct terminal *terminal = content;
+    bool was_shown = terminal->shown;
+    if (!shown)
+        terminal->shown = false;
     if (terminal->fed && terminal->surface && width > 0 && height > 0 && scale > 0) {
+        bool pane_changed = width != terminal->width || height != terminal->height
+                         || scale != terminal->scale;
+        uint32_t before_width = terminal->fed->surface_width;
+        uint32_t before_height = terminal->fed->surface_height;
         /* The core sizes the surface, to the pane or to the grid it holds. */
         if (scale != terminal->scale)
             ghostty_surface_set_content_scale(terminal->surface, scale, scale);
@@ -1178,6 +1194,14 @@ static void terminal_configure(void *content, int32_t width, int32_t height, int
         terminal->scale = scale;
         fed_pane(terminal, width, height, scale);
         fed_cell(terminal);
+        /* Hyprland applies a viewport's new destination size only with a buffer
+           (SurfaceState::updateFrom copies size only when a buffer is attached),
+           so ask Ghostty for a frame when the pane changes while a held grid
+           keeps the surface the same size. */
+        if (shown && was_shown && pane_changed
+            && terminal->fed->surface_width == before_width
+            && terminal->fed->surface_height == before_height)
+            ghostty_surface_draw(terminal->surface);
     } else if (terminal->surface && width > 0 && height > 0 && scale > 0) {
         if (scale != terminal->scale)
             ghostty_surface_set_content_scale(terminal->surface, scale, scale);
@@ -1188,6 +1212,7 @@ static void terminal_configure(void *content, int32_t width, int32_t height, int
         terminal->height = height;
         terminal->scale = scale;
     }
+    terminal->shown = shown;
     portal_linux_stage_configure(terminal->stage, shown);
 }
 
