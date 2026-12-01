@@ -392,6 +392,13 @@ wins each time it is shown. A side window belongs to its tab: a new tab starts
 without the sidebar. Showing or hiding it changes the width of the terminals
 beside it, whose programs redraw for the new size.
 
+At the bottom, the sidebar's mode line shows the count of terminals in each
+non-zero status on the left, with their marks and faces, and the total count of
+terminals in the sidebar on the right; clicking the status counts when any
+terminal waits runs `portal-rex-next-waiting`. With `doom-modeline-mode` on, it
+uses a `doom-modeline` layout with `bar` so its height aligns with the main
+window's mode line. Set `portal-terminal-sidebar-mode-line` to nil to hide it.
+
 #### Making it your own
 
 What the sidebar lists, in what groups and order, and what a row says,
