@@ -2588,7 +2588,8 @@ which it starts doing once idle.  Restoring never waits for a server."
 ;;; Sessions and terminals from Emacs
 
 ;; The primitives of changing what a server has: sessions made, renamed and
-;; destroyed, a terminal started in a session, a block renamed.  Portal
+;; destroyed, a program started in a terminal in a session, a block
+;; relabelled through `portal-terminal-rename'.  Portal
 ;; decides nothing about what a session is for: which session a new
 ;; terminal joins is `portal-rex-session-function''s, the user's to set.
 ;; Each command changes the server and lets the buffers follow it as they
@@ -2796,30 +2797,52 @@ Its buffers then match what the server says, names included."
                      portal-rex-timeout))
 
 ;;;###autoload
-(defun portal-rex-new-terminal (connection session-id &optional directory)
-  "Start a shell in a new terminal in session SESSION-ID of CONNECTION's server.
-The shell starts in DIRECTORY, by default `default-directory'.  Show the
-terminal's buffer in the selected window, and return it.
+(defun portal-rex-start (connection session-id directory &optional program arguments label)
+  "Start PROGRAM with ARGUMENTS in a new terminal in session SESSION-ID.
+The session is one of CONNECTION's server, nil for the only one, and the
+terminal starts in DIRECTORY.  Return its buffer, which no window shows
+yet: this changes no window, and the caller shows the buffer where it
+wants it, or leaves the program to run unseen.
 
-Interactively, the server is the current buffer's block's, or the only
-one, or one read, and the session is the one `portal-rex-session-function'
-returns.  The block has a window of its own in the session, a tab in
-Rex's app, which does not become the session's active one."
-  (interactive
-   (let ((connection (portal-rex--command-connection)))
-     (list connection (funcall portal-rex-session-function connection))))
+Without PROGRAM, start the user's shell.  PROGRAM is a string and
+ARGUMENTS a sequence of strings, which reach the program unchanged.  The
+server runs PROGRAM through the user's login shell, so it is found on the
+PATH that shell's startup files set, and reports a missing one inside the
+terminal.  LABEL labels the block, and so names its buffer
+*rex: SESSION/LABEL*; without it the server chooses a label.
+
+The block has a window of its own in the session, a tab in Rex's app,
+which does not become the session's active one.  The buffer is in
+DIRECTORY and in its project, as a terminal started there is.  When the
+server refuses, a `user-error' says so in the server's words.
+`portal-rex-call' with \"session.new_window\" takes every option the
+server has."
   (let* ((connection (portal-rex--connection connection))
-         (directory (file-name-as-directory (expand-file-name (or directory default-directory))))
+         (directory (file-name-as-directory (expand-file-name directory)))
          (name (portal-rex--session-name connection session-id))
+         (text (lambda (value) (and (stringp value) (not (string-search "\0" value)))))
          result block-id buffer)
     (when (file-remote-p directory)
       (user-error "Start a Rex terminal in a local directory, not %s" directory))
+    (unless (and (or (null program) (and (funcall text program) (not (string-empty-p program))))
+                 (sequencep arguments) (seq-every-p text arguments)
+                 (or program (seq-empty-p arguments))
+                 (or (null label) (funcall text label)))
+      (user-error "A Rex terminal's program, arguments and label must be strings without NUL"))
     (setq result (portal-rex--ask
                   connection (format "Cannot start a terminal in Rex session %s" name)
                   "session.new_window"
                   (list :session_id session-id
-                        :layout (list :block (list :flavor "com.superlogical.terminal.shell"
-                                                   :options (list :cwd (directory-file-name directory))))
+                        :layout (list :block
+                                      (append
+                                       (list :flavor "com.superlogical.terminal.shell")
+                                       (and label (not (string-empty-p label)) (list :label label))
+                                       (list :options
+                                             (append
+                                              (list :cwd (directory-file-name directory))
+                                              (and program
+                                                   (list :command
+                                                         (vconcat (list program) arguments)))))))
                         :focus :false))
           block-id (let ((ids (plist-get result :block_ids)))
                      (and (vectorp ids) (> (length ids) 0) (aref ids 0))))
@@ -2838,6 +2861,24 @@ Rex's app, which does not become the session's active one."
             list-buffers-directory directory
             portal-terminal--directory directory
             portal-terminal--project (portal-project-root directory)))
+    buffer))
+
+;;;###autoload
+(defun portal-rex-new-terminal (connection session-id &optional directory)
+  "Start a shell in a new terminal in session SESSION-ID of CONNECTION's server.
+The shell starts in DIRECTORY, by default `default-directory'.  Show the
+terminal's buffer in the selected window, and return it.
+
+Interactively, the server is the current buffer's block's, or the only
+one, or one read, and the session is the one `portal-rex-session-function'
+returns.  The block has a window of its own in the session, a tab in
+Rex's app, which does not become the session's active one.
+`portal-rex-start' starts a terminal without showing it, and a program
+in one."
+  (interactive
+   (let ((connection (portal-rex--command-connection)))
+     (list connection (funcall portal-rex-session-function connection))))
+  (let ((buffer (portal-rex-start connection session-id (or directory default-directory))))
     (pop-to-buffer-same-window buffer)
     ;; A graphical Emacs opens the block's view as it shows the buffer.
     (when (display-graphic-p)
@@ -2845,25 +2886,6 @@ Rex's app, which does not become the session's active one."
       (when (buffer-local-value 'portal-view--target buffer)
         (with-current-buffer buffer (portal-terminal-focus))))
     buffer))
-
-;;;###autoload
-(defun portal-rex-block-rename (label)
-  "Call the current buffer's Rex block LABEL, on its server.
-The buffer's name follows, as it follows any change of the label.  An
-empty LABEL gives the block a default label made from its ID.
-`portal-terminal-rename' does this in a block's buffer."
-  (interactive
-   (progn (portal-rex--this-block)
-          (list (read-string "Rename Rex block: " portal-rex--block-label))))
-  (let ((connection (portal-rex--this-block))
-        (session-id portal-rex-session-id))
-    (portal-rex--ask connection (format "Cannot rename Rex block %s" portal-rex--block-label)
-                     "session.set_block_label"
-                     (list :session_id session-id :block_id portal-rex-block-id :label (or label "")))
-    ;; A block in a window is relabelled with an event, a detached one
-    ;; without: either way, asking for the session's blocks renames it.
-    (portal-rex--blocks-listed connection session-id)
-    nil))
 
 (defun portal-rex--this-block ()
   "Return the connection of the current buffer's Rex block, or signal why not."
@@ -2874,9 +2896,21 @@ empty LABEL gives the block a default label made from its ID.
    (t portal-rex-block-connection)))
 
 (defun portal-rex--renamer (&optional label)
-  "Rename this buffer's block LABEL, for `portal-terminal-rename'.
-Without LABEL, return the block's label, to start from."
-  (if label (portal-rex-block-rename label) portal-rex--block-label))
+  "Call this buffer's block LABEL on its server, for `portal-terminal-rename'.
+The buffer's name follows, as it follows any change of the label.  An
+empty LABEL gives the block a default label made from its ID.  Without
+LABEL, return the block's label, to start from."
+  (if (not label)
+      portal-rex--block-label
+    (let ((connection (portal-rex--this-block))
+          (session-id portal-rex-session-id))
+      (portal-rex--ask connection (format "Cannot rename Rex block %s" portal-rex--block-label)
+                       "session.set_block_label"
+                       (list :session_id session-id :block_id portal-rex-block-id :label label))
+      ;; A block in a window is relabelled with an event, a detached one
+      ;; without: either way, asking for the session's blocks renames it.
+      (portal-rex--blocks-listed connection session-id)
+      nil)))
 
 (provide 'portal-rex)
 ;;; portal-rex.el ends here
