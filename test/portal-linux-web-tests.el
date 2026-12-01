@@ -1073,7 +1073,7 @@ html,body{margin:0;background:#f98128;font-size:30px}
 <select id=choice><option value=one>One</option>
 <optgroup label=Later><option value=two>Two</option><option value=three disabled>Three</option>
 </optgroup></select>
-<a id=link href=\"https://example.com/linked\">A link</a><div id=own></div>
+<a id=link href=\"linked.html\">A link</a><div id=own></div>
 <input id=files type=file multiple>
 <script>
 const state = {answers: [], keys: []};
@@ -1235,6 +1235,7 @@ quits for `quit'.  Returns the question's message."
     (let* ((target (portal-linux-web--open-asking))
            (window (selected-window))
            (scale (portal-linux-gui--scale))
+           (linked (portal-linux-web--file "linked.html" "<title>Linked</title>"))
            (portal-linux-web--asked nil))
       (pcase-let ((`(,left ,top . ,_) (portal-linux-gui--box window)))
         (let ((x (/ left scale)) (y (/ top scale)))
@@ -1270,15 +1271,28 @@ quits for `quit'.  Returns the question's message."
           (portal-linux-gui--point 'move (+ x 100) (+ y 190) 'click)
           (portal-linux-web--answer target "One")
           (portal-linux-web--wait-for target :answers (lambda (a) (member "select:one" a)))
-          ;; The context menu of a link copies its address to Emacs's clipboard.
+;; The context menu of a link copies its address to Emacs's
+          ;; clipboard, and downloads it where Emacs says; it opens no new
+          ;; window, whose web process WebKit would make its own.
           (gui-set-selection 'CLIPBOARD "before")
           (portal-linux-gui--point 'move (+ x 60) (+ y 300) 'click 273)
           (portal-linux-web--answer target "Copy Link")
           (should (member "Copy Link" (cadr portal-linux-web--asked)))
           (should-not (member "Open Link in New Window" (cadr portal-linux-web--asked)))
+          (should-not (member "Inspect Element" (cadr portal-linux-web--asked)))
           (portal-linux-gui--wait
-           (lambda () (equal (gui-get-selection 'CLIPBOARD 'UTF8_STRING)
-                             "https://example.com/linked")))
+           (lambda () (equal (gui-get-selection 'CLIPBOARD 'UTF8_STRING) linked)))
+          (let ((directory (make-temp-file "portal-linux-web-downloads-" t)))
+            (unwind-protect
+                (progn
+                  (portal--web-download-directory directory)
+                  (portal-linux-gui--point 'click 273)
+                  (portal-linux-web--answer target "Download Linked File")
+                  (portal-linux-gui--wait
+                   (lambda () (file-exists-p (expand-file-name "linked.html" directory)))))
+              (portal--web-download-directory
+               (expand-file-name portal-web-download-directory))
+              (delete-directory directory t)))
           ;; Quitting a menu chooses nothing; a later one is asked.
           (portal-linux-gui--point 'move (+ x 600) (+ y 500) 'click 273)
           (portal-linux-web--answer target 'quit)

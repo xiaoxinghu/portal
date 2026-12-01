@@ -2462,9 +2462,12 @@ static gboolean web_option_menu(WebKitWebView *web, WebKitOptionMenu *menu,
     return TRUE;
 }
 
-/* Whether the context menu offers ACTION: not those that wait for what
-   Linux's pages cannot do yet, windows, downloads, the inspector and full
-   screen, nor those that do nothing. */
+/* Whether the context menu offers ACTION: not those that do nothing, nor
+   those that wait for what Linux's pages cannot do yet, the inspector and
+   full screen; nor a new window, which WebKit then gives a web process of
+   its own, where Portal's windows share their opener's and end with it, so
+   that one of WebKit's processes was left running.  A download goes as a
+   page's own do. */
 static bool offered(WebKitContextMenuAction action)
 {
     switch (action) {
@@ -2475,10 +2478,6 @@ static bool offered(WebKitContextMenuAction action)
     case WEBKIT_CONTEXT_MENU_ACTION_OPEN_FRAME_IN_NEW_WINDOW:
     case WEBKIT_CONTEXT_MENU_ACTION_OPEN_VIDEO_IN_NEW_WINDOW:
     case WEBKIT_CONTEXT_MENU_ACTION_OPEN_AUDIO_IN_NEW_WINDOW:
-    case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_LINK_TO_DISK:
-    case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_IMAGE_TO_DISK:
-    case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_VIDEO_TO_DISK:
-    case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_AUDIO_TO_DISK:
     case WEBKIT_CONTEXT_MENU_ACTION_INSPECT_ELEMENT:
     case WEBKIT_CONTEXT_MENU_ACTION_ENTER_VIDEO_FULLSCREEN:
         return false;

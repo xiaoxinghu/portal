@@ -363,9 +363,9 @@ chooser of its own, so Emacs asks in the minibuffer what a page asks:
   option of a group after the group's label, the selected one the default;
   disabled options are left out.
 - A right click's context menu is a completion of what it offers: Back,
-  Reload, Copy, Paste, Copy Link and the like. Opening a link or image in a
-  new window, downloading and inspecting are left out until Linux's pages
-  can do them.
+  Reload, Copy, Paste, Copy Link, Download Linked File and the like; a
+  download goes as a page's own do. Opening in a new window, inspecting and
+  full screen are left out until Linux's pages can do them.
 - A file chooser reads file names, one after another when the page takes
   several, until `RET` with a directory, such as the minibuffer's starting
   one.
