@@ -303,11 +303,13 @@ as Claude Code does: a plist of `:state', `blocked', `error', `done' or
 `working'; `:kind', why it is blocked, such as \"permission\" or
 \"question\", or nil; `:message', the program's one line, or nil;
 `:app', the program that reported, such as \"claude-code\", or nil;
-`:time', when Emacs heard of it, as `float-time' gives it; and
-`:waiting', non-nil when the block waits for you.  A block waits while it
-is blocked, and once it is done or has failed until you use its buffer:
-then its status is nil, as it is for a program that is idle or says
-nothing.  `portal-rex-status-functions' runs as it changes."
+`:time', when Emacs heard of it, as `float-time' gives it;
+`:waiting', non-nil when the block waits for you, as it does while it is
+blocked, done or failed, until its program reports again or the block
+ends; and `:seen', non-nil once its buffer has been in the pane in use
+since the report arrived, which changes nothing else.  The status is nil
+for a program that is idle or says nothing.
+`portal-rex-status-functions' runs as it changes."
   (let ((buffer (or buffer (current-buffer))))
     ;; A buffer has a target exactly while it has a view, so this costs the
     ;; same however many views there are, unlike `portal-view-buffers'.

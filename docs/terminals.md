@@ -237,11 +237,15 @@ without one, how long ago it reported:
 
 The words are part of the candidate, so typing `question` or `working`
 keeps those blocks. The faces `portal-terminal-status-blocked`, `-error`,
-`-done` and `-working` inherit `warning`, `error`, `success` and `link`;
-`portal-terminal-status-marks` sets the marks, for a font without them.
+`-done` and `-working` inherit `warning`, `error`, `success` and `link`.
+A done or failed block that has been
+[seen](rex.md#what-a-blocks-program-is-doing) is in
+`portal-terminal-status-seen` instead, which inherits `shadow`: it still
+waits, and no longer looks new. `portal-terminal-status-marks` sets the
+marks, for a font without them.
 
-Blocks that [wait for you](rex.md#what-a-blocks-program-is-doing), blocked
-or finished and not yet seen, come first, the one that has waited longest at
+Blocks that [wait for you](rex.md#what-a-blocks-program-is-doing), blocked,
+done or failed, seen or not, come first, the one that has waited longest at
 the top. Recently selected terminals follow; the current one comes last,
 waiting or not. `RET` on empty input takes the first. Order, columns and
 messages are fixed at opening; previews do not count as selections. `portal-terminal-next`, `-previous` and `-select-index` keep
@@ -291,7 +295,7 @@ known has the label alone. With a [Nerd Font](https://www.nerdfonts.com/),
 the program's icon takes the initial's place and stands for its name at the
 right. A row ends with the mark of what its
 [program is doing](rex.md#what-a-blocks-program-is-doing), in the pickers'
-faces and with `portal-terminal-status-marks`; the mark's place is kept on a
+faces and with `portal-terminal-status-marks`, a seen finished one dimmed; the mark's place is kept on a
 row without a status, so a label is cut the same as one comes and goes. The program is
 the app that reports its status, else the file name of the program in the
 terminal's foreground, once that is known: for a Rex block, a moment

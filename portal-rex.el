@@ -1535,14 +1535,17 @@ shrunk, its grid goes to the block, unless it is the block's still."
 ;; is replayed; its events keep them current from then on, for every
 ;; block, shown or not.  The server drops a record that has gone stale
 ;; itself: Portal applies no rule of its own.  `done' stays until the
-;; program reports again, so whether it has been seen is Emacs's to say.
+;; program reports again, and so does the status: looking at a block
+;; changes nothing it is.  Whether a report has been seen is Emacs's to
+;; say, and it is only said: a finished block waits, seen or not, until
+;; its program reports again or the block ends.
 
 (defvar portal-rex-status-functions nil
   "Abnormal hook run whenever what a Rex block's program is doing changes.
 Each function is called with the block's buffer, its old status and its
 new one, each a plist as `portal-terminal-metadata' gives as `:status',
-or nil.  It runs when a finished block's report becomes seen too, as its
-status becomes nil.  Changes arrive in the order they happened, and
+or nil.  It runs when a report becomes seen too, with `:seen' changed and
+the rest as it was.  Changes arrive in the order they happened, and
 every function sees one before any sees the next, wherever they came
 from: one that calls `portal-rex-call' gets its answer, and the changes
 meanwhile run once it has returned.  The functions run with quitting
@@ -1558,7 +1561,7 @@ Each is (BUFFER OLD NEW).")
 
 (defvar-local portal-rex--used-at 0
   "When this block's buffer was last in the pane in use, as `float-time' gives it.
-A report of `done' or `error' that arrived after it is unseen.")
+A report that arrived after it is unseen.")
 (put 'portal-rex--used-at 'permanent-local t)
 
 (defconst portal-rex--states '(("blocked" . blocked) ("error" . error) ("done" . done)
@@ -1690,15 +1693,14 @@ failure leaves this block's records as they were."
 (defun portal-rex--status (records used-at)
   "Return the status that RECORDS make, for a buffer last used at USED-AT.
 That is the most urgent record's: `blocked', `error', `done' or
-`working', with its kind, message, app and time; a `done' or `error'
-that arrived by USED-AT counts as nothing, and so do `idle' and any
-other state.  Nil without one."
+`working', with its kind, message, app and time, and whether it arrived
+by USED-AT, so has been seen; `idle' and any other state count as
+nothing.  Nil without one."
   (let (best rank)
     (pcase-dolist (`(,_id ,record ,time) records)
       (let* ((state (cdr (assoc (plist-get record :state) portal-rex--states)))
              (place (and state (cl-position state portal-rex--states :key #'cdr))))
-        (when (and place (or (null rank) (< place rank))
-                   (not (and (memq state '(done error)) (<= time used-at))))
+        (when (and place (or (null rank) (< place rank)))
           (setq best (list state record time) rank place))))
     (when best
       (pcase-let ((`(,state ,record ,time) best))
@@ -1707,7 +1709,8 @@ other state.  Nil without one."
               :message (portal-rex--plain (plist-get record :msg))
               :app (portal-rex--plain (plist-get record :app))
               :time time
-              :waiting (not (eq state 'working)))))))
+              :waiting (not (eq state 'working))
+              :seen (<= time used-at))))))
 
 (defun portal-rex--update-status (connection block-id)
   "Give the buffer of CONNECTION's block BLOCK-ID the status its records make.
@@ -1793,10 +1796,10 @@ it.  While the minibuffer is selected, it is the window it returns to."
 
 (defun portal-rex-waiting-buffers ()
   "Return the buffers of the Rex blocks that wait for you, longest waiting first.
-A block waits while its program is blocked, and once it is done or has
-failed until its buffer is used, as `portal-terminal-metadata' says with
-`:waiting' in its `:status'.  The block in the selected window is left
-out: you are looking at it."
+A block waits while its program is blocked, done or failed, until it
+reports again or the block ends, seen or not, as `portal-terminal-metadata'
+says with `:waiting' in its `:status'.  The block in the selected window
+is left out: you are looking at it."
   (let ((looked-at (portal-rex--looked-at)))
     (sort (cl-loop for buffer in (portal-rex-buffers)
                    for status = (buffer-local-value 'portal-terminal--status buffer)
@@ -1852,9 +1855,10 @@ On `portal-rex-status-functions' while `portal-rex-status-mode' is on."
 The count, as `Rex 2●', is part of `global-mode-string', which the
 default mode line, doom-modeline and `tab-bar-format-global' show; with
 none waiting, it says nothing.  A block waits while its program is
-blocked on a question or a permission, and once it is done or has
-failed until you use its buffer.  The block in the selected window is
-not counted.  Hovering the count names the blocks, and clicking it runs
+blocked on a question or a permission, done or failed, until its
+program reports again or you end the block: looking at it does not
+count it out.  The block in the selected window is not counted.
+Hovering the count names the blocks, and clicking it runs
 `portal-rex-next-waiting'.
 
 Each block's own buffer names its program's state in its mode line
@@ -1890,9 +1894,9 @@ is on: the count loses it."
 ;; As `erc-track-switch-buffer' goes to the channels with activity:
 ;; each run goes to the block that has waited longest after the one it
 ;; went to last, and when none is left, back to where the first run
-;; began.  Using a finished block's buffer makes it seen, so it waits no
-;; more; one that is blocked waits until it is answered, and the next run
-;; passes over it all the same, as it waited before the one gone to.
+;; began.  A block gone to still waits, seen, until its program reports
+;; again or it ends; the next run passes over it all the same, as it
+;; waited before the one gone to.
 
 (defvar portal-rex--next-waiting nil
   "Where `portal-rex-next-waiting' began, and where it went last, or nil.
@@ -1914,13 +1918,13 @@ With TIME nil, of every block that waits.  Nil if none does."
 (defun portal-rex-next-waiting ()
   "Go to the Rex block that has waited longest, with the keyboard in it.
 Run again from there, go to the next, in the order they began to wait.
-A finished block you go to is seen, so it waits no more; one still
-blocked on a question or a permission waits until you answer it, and the
-next run passes over it.  When no other block waits, go back to the
-buffer and window you were in before the first run.
+A block you go to is seen and still waits, until its program reports
+again or you end it, so the next run passes over it: one round goes to
+each block that waits once.  When no other block waits after it, go
+back to the buffer and window you were in before the first run.
 
-A block waits while its program is blocked, and once it is done or has
-failed until you use its buffer, as `portal-rex-waiting-buffers' says.
+A block waits while its program is blocked, done or failed, as
+`portal-rex-waiting-buffers' says.
 Clicking the count `portal-rex-status-mode' shows runs this command."
   (interactive)
   (let* ((state portal-rex--next-waiting)
@@ -1948,7 +1952,7 @@ Clicking the count `portal-rex-status-mode' shows runs this command."
           (select-window window))
         (unless (eq (window-buffer (selected-window)) buffer)
           (switch-to-buffer buffer nil t))
-        ;; Those still waiting are blocked ones this round has been to.
+        ;; Those still waiting are ones this round has been to.
         (let ((left (length (portal-rex-waiting-buffers))))
           (message "%s; back to %s"
                    (pcase left

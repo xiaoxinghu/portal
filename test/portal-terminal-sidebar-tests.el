@@ -207,7 +207,30 @@ STATUS holds the other keys of `:status' in `portal-terminal-metadata'."
                       (ensure-list (get-text-property (+ (line-beginning-position) 4) 'face))))
         (forward-line 1)
         (should-not (memq 'portal-terminal-sidebar-working
-                          (ensure-list (get-text-property (+ (line-beginning-position) 4) 'face))))))))
+                          (ensure-list (get-text-property (+ (line-beginning-position) 4) 'face)))))
+      ;; Seen, a finished row keeps its place, its mark and its message,
+      ;; dimmed: it still waits, and does not look like an idle shell.
+      (portal-sidebar-test--status failed 'error :app "codex" :message "API error" :seen t)
+      (portal-sidebar-test--status done 'done :app "claude-code" :message "Finished" :seen t)
+      (portal-sidebar-test--status blocked 'blocked :kind "permission" :seen t)
+      (portal-terminal-sidebar--schedule)
+      (portal-sidebar-test--settle)
+      (should (equal (seq-drop (portal-sidebar-test--rows) 2)
+                     '("permission ●" "permission" "C failed codex ✗" "API error"
+                       "C done claude-code ✓" "C working claude-code ⋯" "shell")))
+      (with-current-buffer portal-terminal-sidebar--name
+        (goto-char (point-min))
+        (pcase-dolist (`(,face . ,message)
+                       '((portal-terminal-status-blocked) (portal-terminal-status-blocked . t)
+                         (portal-terminal-status-blocked) (portal-terminal-status-blocked . t)
+                         (portal-terminal-status-seen) (portal-terminal-status-seen . t)
+                         (portal-terminal-status-seen)))
+          (should (eq (get-text-property (if message
+                                             (progn (skip-chars-forward " ") (point))
+                                           (1- (line-end-position)))
+                                         'face)
+                      face))
+          (forward-line 1))))))
 
 (defmacro portal-sidebar-test--with-fonts (fonts &rest body)
   "Run BODY on a frame whose fonts for characters are FONTS.
