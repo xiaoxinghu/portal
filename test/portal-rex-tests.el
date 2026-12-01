@@ -2232,6 +2232,62 @@ It and those before it are taken: a later call finds only newer ones."
                                             :type 'user-error)))))
         (delete-directory directory t)))))
 
+(ert-deftest portal-rex-start-starts-a-program-shown-in-no-window ()
+  (portal-rex-tests--with (server)
+    (portal-fake-rex-command server :sessions [(:session_id "session:a" :label "work")])
+    (portal-rex-tests--blocks server "a")
+    (let* ((connection (portal-rex-tests--connect server))
+           (directory (file-name-as-directory (make-temp-file "rex-cwd" t))))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (let* ((shown (window-buffer (selected-window)))
+                   (buffer (portal-rex-start connection "session:a" directory
+                                             "tail" '("-f" "a b.log") "logs")))
+              ;; One window of one block: the program and its arguments as
+              ;; they are, in the directory, labelled, not made active.
+              (should (equal (portal-rex-tests--request server "session.new_window")
+                             `(:session_id "session:a"
+                               :layout (:block (:flavor "com.superlogical.terminal.shell"
+                                                :label "logs"
+                                                :options (:cwd ,(directory-file-name directory)
+                                                          :command ["tail" "-f" "a b.log"])))
+                               :focus :false)))
+              ;; Its buffer has come and is returned, and no window shows it.
+              (should (equal (buffer-name buffer) "*rex: work/logs*"))
+              (should (eq buffer (portal-rex-block-buffer
+                                  connection (buffer-local-value 'portal-rex-block-id buffer))))
+              (should-not (get-buffer-window buffer t))
+              (should (one-window-p))
+              (should (eq (window-buffer (selected-window)) shown))
+              ;; It is a terminal in that directory, as one shown there is.
+              (should (equal (plist-get (portal-terminal-metadata buffer) :directory) directory))
+              (should (equal (buffer-local-value 'default-directory buffer) directory)))
+            ;; Without a program, a shell, with the label the server chooses.
+            (let ((buffer (portal-rex-start connection "session:a" directory)))
+              (should (equal (portal-rex-tests--request server "session.new_window")
+                             `(:session_id "session:a"
+                               :layout (:block (:flavor "com.superlogical.terminal.shell"
+                                                :options (:cwd ,(directory-file-name directory))))
+                               :focus :false)))
+              (should (equal (buffer-name buffer) "*rex: work/shell*")))
+            ;; What cannot be a program, an argument or a label is refused
+            ;; before the server is asked, and so are arguments for no program.
+            (dolist (call `((,directory "") (,directory "tail" ("a\0b")) (,directory "tail" (7))
+                            (,directory nil ("-f")) (,directory "tail" nil "a\0b")
+                            ("/ssh:elsewhere:/tmp/" "tail")))
+              (should-error (apply #'portal-rex-start connection "session:a" call)
+                            :type 'user-error))
+            (should (= (length (portal-rex-buffers)) 2))
+            ;; The server's refusal, in its words, and no buffer.
+            (portal-fake-rex-command server :error "session.new_window" :code "conflict"
+                                     :message "session has too many windows" :status 409)
+            (should (equal (cadr (should-error (portal-rex-start connection "session:a" directory "tail")
+                                               :type 'user-error))
+                           "Cannot start a terminal in Rex session work: session has too many windows"))
+            (should (= (length (portal-rex-buffers)) 2)))
+        (delete-directory directory t)))))
+
 (ert-deftest portal-rex-session-default-in-each-case ()
   (portal-rex-tests--with (server other)
     (portal-fake-rex-command server :sessions [(:session_id "session:a" :label "work")
@@ -2327,12 +2383,9 @@ It and those before it are taken: a later call finds only newer ones."
         (should (equal (buffer-name) "*rex: work/errors*")))
       ;; The server's refusal, in its words, and the name stays.
       (with-current-buffer "*rex: work/api*"
-        (should (equal (cadr (should-error (portal-rex-block-rename "a\tb") :type 'user-error))
+        (should (equal (cadr (should-error (portal-terminal-rename "a\tb") :type 'user-error))
                        "Cannot rename Rex block api: session.set_block_label: label must be at most 128 characters without control characters"))
         (should (equal (buffer-name) "*rex: work/api*")))
-      ;; Only a block's buffer has a block to rename.
-      (with-temp-buffer
-        (should-error (portal-rex-block-rename "x") :type 'user-error))
       ;; Other terminals' buffers are renamed as ever.
       (with-temp-buffer
         (portal-terminal-mode)

@@ -28,6 +28,7 @@ themselves and need no Rex installed.
 - [Appearance](#appearance)
 - [Call the server](#call-the-server)
 - [Receive events](#receive-events)
+- [What to build on](#what-to-build-on)
 - [When a connection is lost](#when-a-connection-is-lost)
 - [Ghostty versions](#ghostty-versions)
 - [On Linux](#on-linux)
@@ -303,7 +304,7 @@ configuration can map sessions to projects, or to anything else.
 | `portal-rex-session-create` | Makes an empty session, reading its label; an empty label lets the server choose one, such as `quiet-meadow`. |
 | `portal-rex-session-rename` | Gives a session a new label; its buffers are renamed. |
 | `portal-rex-session-destroy` | Destroys a session, after asking, with how many blocks will end. Every program in it ends, as when a terminal window closes, and its buffers are killed. |
-| `portal-rex-block-rename` | Gives the current buffer's block a new label. `portal-terminal-rename` does the same in a block's buffer. |
+| `portal-terminal-rename` | In a block's buffer, gives the block a new label. |
 
 A command works on the server of the current buffer's block, or on the only
 server Emacs is connected to, and asks which when there are several. The
@@ -339,6 +340,50 @@ session's ID, and return what they made:
 
 `(portal-rex-find-session CONNECTION LABEL)` returns the ID of the first
 session with that label, or nil. Two sessions may share a label.
+
+### Start a program
+
+`(portal-rex-start CONNECTION SESSION-ID DIRECTORY PROGRAM ARGUMENTS LABEL)`
+starts a program in a new block and returns the block's buffer, which no
+window shows: it changes no window, so the caller shows the buffer where it
+wants it, or leaves the program to run unseen, listed in the
+[sidebar](terminals.md#the-sidebar) and the pickers like any block.
+`portal-rex-new-terminal` is this, without a program, and showing the buffer.
+
+```elisp
+(portal-rex-start nil session "~/src/api/" "tail" '("-f" "log/dev.log") "logs")
+;; ⇒ #<buffer *rex: work/logs*>
+```
+
+PROGRAM, ARGUMENTS and LABEL are optional. Without PROGRAM the block runs
+your shell. ARGUMENTS are strings that reach the program unchanged, with no
+shell quoting to do. The server runs the program through your login shell,
+so it is found on the `PATH` your shell's startup files set, and a missing
+program is reported inside the terminal. LABEL labels the block, and so
+names its buffer; without it the server chooses a label. The buffer is in
+DIRECTORY and belongs to its project, as a terminal started there does.
+
+The function decides nothing else: which session, which program and what to
+do with the buffer are the caller's. A command that reads a line and starts a
+program on it in the project's session is a few lines of configuration:
+
+```elisp
+(defun my-run-in-block (command)
+  "Run COMMAND, a program and its arguments, in a block of the project's session."
+  (interactive "sRun in a block: ")
+  (let* ((words (split-string-and-unquote command))
+         (root (project-root (project-current t)))
+         (name (project-name (project-current)))
+         (session (or (portal-rex-find-session nil name)
+                      (portal-rex-session-create nil name))))
+    (portal-rex-start nil session root (car words) (cdr words) (car words))))
+```
+
+For what `portal-rex-start` does not take, such as a block beside another
+or a terminal with text typed into it as it starts, call the server's
+`session.new_window` or `session.new_split` yourself, as
+[below](#call-the-server): the block's buffer comes a moment after the call
+returns, and `portal-rex-sessions-changed-functions` runs when it has.
 
 ### Which session a new terminal joins
 
@@ -814,6 +859,34 @@ must not prompt.
                          (message "%S" (or failure (plist-get result :sessions)))))
 ```
 
+### A block's methods
+
+A block has methods of its own, which the program that made it provides: a
+terminal's are named `com.superlogical.terminal.` and a word, and
+`(portal-rex-call nil "help.all")` describes them all. One is called like
+any method, with the block's session and ID and its own arguments as
+`:args`. A block's buffer [holds the first two](#what-a-buffer-knows):
+
+```elisp
+(defun my-block-call (buffer method &optional arguments)
+  "Call METHOD of the terminal in block BUFFER with ARGUMENTS, a plist."
+  (with-current-buffer buffer
+    (portal-rex-call portal-rex-block-connection
+                     (concat "com.superlogical.terminal." method)
+                     (list :session_id portal-rex-session-id
+                           :block_id portal-rex-block-id
+                           :args arguments))))
+
+(my-block-call buffer "write" '(:data "make test\n"))   ; types into the block
+(plist-get (my-block-call buffer "format" '(:format "text" :trim t))
+           :content)                                    ; ⇒ its screen and scrollback
+```
+
+`write` types text as if you had typed it, shown or not, and `format` returns
+what the terminal holds. These are the server's, so they work on a block no
+window has ever shown. Portal's [own terminals](terminals.md) have no such
+calls: a terminal to script is a block.
+
 ## Receive events
 
 A connection receives the events of the server, of its clients and of
@@ -868,6 +941,29 @@ One change of the server's can run it several times, as when a session's
 blocks are listed, and it can run while a buffer is being killed: a function
 on it should leave its work to a timer, as the
 [sidebar](terminals.md#the-sidebar) does.
+
+## What to build on
+
+Portal's commands for blocks are made of a few functions and hooks, and
+anything else that works with blocks can be made of the same ones, in your
+configuration or a package: a command that starts a program for each task,
+a list of your own, a notification. Portal knows nothing of what the
+programs in its terminals are for.
+
+| To | Use |
+| --- | --- |
+| Reach a server | `portal-rex-connect`, `portal-rex-connections`, `portal-rex-live-p` |
+| Call it, and hear from it | `portal-rex-call`, `portal-rex-call-async`, `portal-rex-event-functions` |
+| Find sessions and blocks | `portal-rex-connection-sessions`, `portal-rex-find-session`, `portal-rex-buffers`, `portal-rex-block-buffer`, `portal-rex-session-label`, and [what a buffer knows](#what-a-buffer-knows) |
+| Follow them as they change | `portal-rex-sessions-changed-functions` |
+| Change sessions | `portal-rex-session-create`, `portal-rex-session-rename`, `portal-rex-session-destroy` |
+| Start a program | `portal-rex-start` |
+| Know a terminal | `portal-terminal-buffers`, `portal-terminal-metadata` |
+| Know what its program is doing | The metadata's `:status`, `portal-rex-status-functions`, `portal-rex-waiting-buffers` |
+| Show one, rename it, end it | `portal-terminal-select`, `portal-terminal-rename` in its buffer, `kill-buffer` |
+
+The rest, the interactive commands, the mode line, the pickers and the
+sidebar among them, is made of these, and is there to use or to replace.
 
 ## When a connection is lost
 
