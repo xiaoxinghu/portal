@@ -440,9 +440,11 @@ that Rex session, empty or not.
 
 The sidebar is drawn afresh when Portal sees a change: a status, a
 session or block, a terminal that starts, ends or is renamed, and a
-terminal whose row the row function would now draw otherwise, or whose
-project or directory changed. For anything else your functions read, such
-as the time, call `portal-terminal-sidebar-refresh`, which draws it soon.
+terminal whose row the row function would now draw otherwise, faces
+included, or whose project, directory or program changed. Its title and
+progress are not followed: an agent's title spinner would redraw it ten
+times a second. For anything else your functions read, such as the time,
+call `portal-terminal-sidebar-refresh`, which draws it soon.
 A function that signals, or returns what is no entry or no row, never
 leaves the sidebar blank or breaks a timer: the sidebar says what went
 wrong where it could not draw.
