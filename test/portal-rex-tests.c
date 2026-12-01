@@ -1192,7 +1192,7 @@ static void backlog(const char *target, size_t bytes)
    by ROWS, alone. */
 static bool resized_to(uint64_t id, int columns, int rows)
 {
-    char expected[128];
+    char expected[256];
     snprintf(expected, sizeof expected,
              "\"method\":\"com.superlogical.terminal.resize\",\"payload\":{\"session_id\":"
              "\"" SESSION "\",\"block_id\":\"" BLOCK "\",\"args\":{\"columns\":%d,\"rows\":%d,",
