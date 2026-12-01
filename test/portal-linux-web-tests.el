@@ -1246,6 +1246,10 @@ quits for `quit'.  Returns the question's message."
           (should (equal (car portal-linux-web--asked) "Choose (default One): "))
           (should (equal (cadr portal-linux-web--asked) '("One" "Later: Two")))
           (portal-linux-web--wait-for target :answers (lambda (a) (member "select:two" a)))
+          ;; Closed after the choice, the menu opens again.
+          (portal-linux-gui--point 'move (+ x 120) (+ y 190) 'click)
+          (portal-linux-web--answer target "One")
+          (portal-linux-web--wait-for target :answers (lambda (a) (member "select:one" a)))
           ;; The context menu of a link copies its address to Emacs's clipboard.
           (gui-set-selection 'CLIPBOARD "before")
           (portal-linux-gui--point 'move (+ x 60) (+ y 300) 'click 273)

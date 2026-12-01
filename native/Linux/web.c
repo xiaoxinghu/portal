@@ -2231,10 +2231,10 @@ static void question_answer(struct question *question, int64_t choice, char **te
     }
     case QUESTION_SELECT:
         g_signal_handlers_disconnect_by_func(question->menu, option_menu_closed, question);
+        /* WebKit expects the menu closed after a choice too. */
         if (choice >= 0 && (guint64) choice < webkit_option_menu_get_n_items(question->menu))
             webkit_option_menu_activate_item(question->menu, (guint) choice);
-        else
-            webkit_option_menu_close(question->menu);
+        webkit_option_menu_close(question->menu);
         g_object_unref(question->menu);
         break;
     case QUESTION_MENU:
