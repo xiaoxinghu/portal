@@ -98,6 +98,7 @@
 #include "channel.h"
 #include "core.h"
 #include "input.h"
+#include "json.h"
 #include "views.h"
 #include "web.h"
 
@@ -286,7 +287,8 @@ static bool loadable(portal_string url)
 /* Types only the core sends. */
 static bool reserved(portal_string type)
 {
-    return is(type, "page") || is(type, "follow") || is(type, "download");
+    return is(type, "page") || is(type, "follow") || is(type, "download") || is(type, "question")
+        || is(type, "copied");
 }
 
 /* Send TARGET's bridge record, unless one went out for messages Emacs has
@@ -1164,6 +1166,42 @@ void portal_web_media_granted(portal_string target, portal_string origin, portal
     grant->next = grants;
     grants = grant;
 }
+
+void portal_web_ask(portal_string target, portal_string json)
+{
+    struct portal_web_state *web;
+    portal_string type, question;
+    int64_t number;
+    /* Only the platform asks, but check what Lisp is promised. */
+    if (find(target, &web) && portal_json_member(json, "type", &type)
+        && portal_json_is(type, "question") && portal_json_member(json, "question", &question)
+        && portal_json_integer(question, &number) && number > 0)
+        queue(web, target, false, json.data, json.length);
+}
+
+void portal_web_copied(portal_string target, portal_string text)
+{
+    struct portal_web_state *web;
+    if (find(target, &web))
+        queue_own(web, target, "copied", "text", text);
+}
+
+#ifdef PORTAL_WEB_TOOLKIT
+bool portal_web_views_answer(portal_string target, uint64_t question, int64_t choice,
+                             const portal_string *texts, size_t count, portal_text *error)
+{
+    struct portal_web_state *web;
+    portal_view *native = portal_views_find_web(target, &web, error);
+    if (!native)
+        return false;
+    if (choice < -1) {
+        char number[24];
+        snprintf(number, sizeof number, "%" PRId64, choice);
+        return fail(error, "A question's choice is -1 or an index, not ", literal(number));
+    }
+    return portal_web_answer(native, question, choice, texts, count, error);
+}
+#endif
 
 portal_string portal_web_links_script(void)
 {

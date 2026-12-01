@@ -15,7 +15,7 @@
 
 #include "linux.h"
 
-enum { PORTAL_WEB_INTERFACE = 2 };
+enum { PORTAL_WEB_INTERFACE = 3 };
 
 /* What the page calls in portal.so: linux.h's functions of those names. */
 struct portal_web_host {
@@ -24,6 +24,8 @@ struct portal_web_host {
     struct portal_view *(*view_find)(uint64_t serial);
     void (*input_settle)(struct portal_view *view, bool used);
     void (*input_cursor)(struct portal_view *view, const char *name);
+    bool (*input_cursor_image)(struct portal_view *view, GBytes *pixels, int width, int height,
+                               int stride, int hotspot_x, int hotspot_y);
     struct portal_stage *(*stage_new)(struct portal_view *view,
                                       const struct portal_stage_source *source);
     void (*stage_ready)(void *data);
@@ -57,6 +59,10 @@ struct portal_web_host {
     portal_permission (*media)(portal_string target, portal_string origin, portal_string frame,
                                unsigned devices);
     portal_string (*links_script)(void);
+    void (*ask)(portal_string target, portal_string json);
+    void (*copied)(portal_string target, portal_string text);
+    void (*media_granted)(portal_string target, portal_string origin, portal_string frame,
+                          unsigned devices);
 };
 
 /* What portal.so calls in the page, on the module thread. */
@@ -84,6 +90,10 @@ struct portal_web_object {
                  bool case_sensitive, uint64_t token, portal_text *error);
     bool (*find_done)(struct portal_view *view, portal_text *error);
     bool (*set_zoom)(struct portal_view *view, double factor, portal_text *error);
+    bool (*answer)(struct portal_view *view, uint64_t question, int64_t choice,
+                   const portal_string *texts, size_t count, portal_text *error);
+    /* portal.h's portal_web_clipboard, once a web view has been made. */
+    void (*clipboard)(portal_string text);
 };
 
 /* Start the page's side with HOST, which stays as long as the process, and

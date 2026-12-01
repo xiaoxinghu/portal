@@ -513,8 +513,9 @@ pkg-config's egl, such as libglvnd's")
     target_link_libraries(portal-module PRIVATE PkgConfig::portal_platform Threads::Threads
         PkgConfig::ghostty_egl ghostty ${CMAKE_DL_LIBS})
     add_dependencies(portal-module ghostty-linux)
-    # The bindings offer portal--terminal-engine, which only this backend has.
-    target_compile_definitions(portal-module PRIVATE PORTAL_TERMINAL_ENGINE)
+    # The bindings offer portal--terminal-engine, portal--web-answer and
+    # portal--web-clipboard, which only this backend has.
+    target_compile_definitions(portal-module PRIVATE PORTAL_TERMINAL_ENGINE PORTAL_WEB_TOOLKIT)
     target_compile_options(portal-module PRIVATE -Wall -Wextra -Werror)
     # A primitive of portal.h that the backend lacks fails the link here, not a
     # call in Emacs later; and only Emacs's entry points leave the module.

@@ -12,6 +12,10 @@
 ;; Every web view saves downloads in `portal-web-download-directory' and
 ;; reports how they go over the same queue, which Emacs reports in turn, as
 ;; it does for pages printed to PDF files.
+;; On Linux, where WPE WebKit draws no dialog or menu, a page's questions
+;; come over the same queue, and Emacs asks them in the minibuffer: its
+;; script's dialogs, a <select>'s menu, its context menu, files to choose
+;; and the use of a camera or microphone.
 
 (require 'browse-url)
 (require 'delsel)
@@ -36,6 +40,8 @@
 (declare-function portal--web-find-done "portal-web" (target))
 (declare-function portal--web-zoom "portal-web" (host percent))
 (declare-function portal--web-print "portal-web" (target &optional file))
+(declare-function portal--web-answer "portal-web" (target question choice texts))
+(declare-function portal--web-clipboard "portal-web" (text))
 
 ;; Bookmarks of web pages: `portal-web-bookmark.el' loads when first used,
 ;; however this file was loaded, as by an autoloaded command.
@@ -254,7 +260,28 @@ The view starts in `portal-web-appearance', inspectable when
     (setq portal-web--target target
           portal-web--url url)
     (portal-input-mode 1)
+    (portal-web--share-clipboard)
     target))
+
+;; The clipboard.  On Linux what a page copies comes as a "copied" message,
+;; which goes in the kill ring and so on the clipboard; and a page pastes
+;; what the module last learned the clipboard holds.  GTK in Emacs's own
+;; process cannot read what Emacs itself put there, so Emacs tells the
+;; pages what it holds when a web view opens and each time it takes it.
+(defun portal-web--share-clipboard (&optional text)
+  "Tell pages that Emacs's clipboard holds TEXT.
+Without TEXT, tell them what it holds, if Emacs owns it."
+  (when (fboundp 'portal--web-clipboard)
+    (let ((text (or text
+                    (and (gui-backend-selection-owner-p 'CLIPBOARD)
+                         (gui-get-selection 'CLIPBOARD 'UTF8_STRING)))))
+      (when (stringp text)
+        (ignore-errors (portal--web-clipboard (substring-no-properties text)))))))
+
+(cl-defmethod gui-backend-set-selection :after (selection value &context (window-system pgtk))
+  "Tell pages what Emacs put on the clipboard, VALUE for SELECTION CLIPBOARD."
+  (when (and (eq selection 'CLIPBOARD) (stringp value))
+    (portal-web--share-clipboard value)))
 
 (defun portal-web-reload ()
   "Load this buffer's page again.
@@ -959,6 +986,162 @@ A fragment such as #L42 or #L42-L50 moves to line 42."
 
 (define-key global-map [portal-web-follow] #'portal-web--follow)
 
+;; Questions a page asks the user, which a toolkit would draw: on Linux,
+;; WPE WebKit draws none, and Emacs asks them in the minibuffer.  A question
+;; waits until its page is shown in a pane and no minibuffer is active, and
+;; the page waits on it; they are asked one at a time, oldest first.
+(defvar portal-web--questions nil
+  "Questions pages asked that Emacs has not, oldest first: (TARGET . MESSAGE).")
+
+(defvar portal-web--asking nil "The question being asked now, or nil.")
+
+(defun portal-web--question (target message)
+  "Keep MESSAGE, a question TARGET's page asks, to ask when it can be."
+  (setq portal-web--questions (nconc portal-web--questions (list (cons target message))))
+  (add-hook 'post-command-hook #'portal-web--questions-wake)
+  (portal-web--queue 'portal-web-ask))
+
+(defun portal-web--askable ()
+  "The oldest question that can be asked now, or nil.
+Questions of views that have closed are dropped."
+  (setq portal-web--questions
+        (seq-filter (lambda (question) (portal-view--target-buffer (car question)))
+                    portal-web--questions))
+  (unless (or portal-web--asking (active-minibuffer-window) (> (minibuffer-depth) 0))
+    (seq-find (lambda (question) (portal-input--window (car question)))
+              portal-web--questions)))
+
+(defun portal-web--questions-wake ()
+  "Ask the next question once a command has shown its page or ended its minibuffer."
+  (if (not portal-web--questions)
+      (remove-hook 'post-command-hook #'portal-web--questions-wake)
+    (when (and (portal-web--askable)
+               (not (memq 'portal-web-ask (mapcar #'car-safe unread-command-events))))
+      (portal-web--queue 'portal-web-ask))))
+
+(defun portal-web--ask-next ()
+  "Ask each question that can be asked now, oldest first."
+  (interactive)
+  (let (question)
+    (while (setq question (portal-web--askable))
+      (setq portal-web--questions (delq question portal-web--questions))
+      (let ((portal-web--asking question))
+        (portal-web--ask (car question) (cdr question))))))
+
+(define-key global-map [portal-web-ask] #'portal-web--ask-next)
+
+(defun portal-web--ask (target message)
+  "Ask the user MESSAGE, a question TARGET's page waits on, and answer the page.
+The pane showing the page is selected and Emacs takes the keyboard while
+it asks; a view that had the keyboard gets it back.  Quitting answers as
+the page's own dismissal would: Cancel, or no choice."
+  (let* ((buffer (portal-view--target-buffer target))
+         (window (portal-input--window target))
+         (focused (and buffer (buffer-local-value 'portal-input--focused buffer)))
+         (answer '(-1)))
+    (when focused (portal-input--action "unfocus" target))
+    (when window (select-window window))
+    (unwind-protect
+        (setq answer (condition-case nil (portal-web--answer-of message)
+                       (quit '(-1))))
+      (when (fboundp 'portal--web-answer)
+        (ignore-errors
+          (portal--web-answer target (plist-get message :question) (car answer) (cdr answer))))
+      (when (and focused (buffer-live-p buffer) (eq (window-buffer) buffer))
+        (ignore-errors (portal-view-focus))))))
+
+(defun portal-web--speaker (message)
+  "Who speaks in MESSAGE's dialog: its page's host, as browsers name it."
+  (let ((host (plist-get message :host)))
+    (if (seq-empty-p host) "This page" host)))
+
+(defun portal-web--answer-of (message)
+  "Ask the user MESSAGE's question; return (CHOICE . TEXTS) to answer it with.
+CHOICE is the index chosen, 0 for a dialog's first button, or -1 for none;
+TEXTS a vector of what was written or chosen besides, or nil."
+  (let ((says (format "%s says: %s" (portal-web--speaker message)
+                      (plist-get message :message))))
+    (pcase (plist-get message :kind)
+      ("alert" (read-char-from-minibuffer (concat says " (RET) ") '(?\r ?\n ?\s))
+       '(0))
+      ("confirm" (if (y-or-n-p (concat says " ")) '(0) '(-1)))
+      ("prompt" (cons 0 (vector (read-string (concat says " ") (plist-get message :text)))))
+      ("leave" (if (y-or-n-p "Leave this page? Changes you made may not be saved. ")
+                   '(0) '(-1)))
+      ("select" (list (portal-web--choose "Choose: " (plist-get message :items) t)))
+      ("menu" (list (portal-web--choose "Page: " (plist-get message :items))))
+      ("files" (portal-web--choose-files message))
+      ("media" (portal-web--allow-media message))
+      (_ '(-1)))))
+
+(defun portal-web--label (item &optional group)
+  "ITEM's label as the minibuffer shows it, after GROUP's, without mnemonics."
+  (let ((label (replace-regexp-in-string
+                "_\\(_\\)?" (lambda (_match) (if (match-beginning 1) "_" ""))
+                (plist-get item :label) t t)))
+    (if group (format "%s: %s" group label) label)))
+
+(defun portal-web--choose (prompt items &optional option)
+  "Choose one of ITEMS with PROMPT, in their order; return its index, or -1.
+ITEMS are plists of :label and :enabled, and for a <select>'s OPTION
+also :group, :grouped and :selected: a group's label names its options,
+and the selected one is the default.  A checked item says so."
+  (let ((choices nil) (group nil) (default nil) (index 0))
+    (seq-doseq (item items)
+      (if (eq (plist-get item :group) t)
+          (setq group (portal-web--label item))
+        (unless (eq (plist-get item :grouped) t) (setq group nil))
+        (when (eq (plist-get item :enabled) t)
+          (let* ((label (portal-web--label item group))
+                 (label (if (assoc label choices) (format "%s <%d>" label (1+ index)) label))
+                 (label (if (eq (plist-get item :checked) t) (concat label " ✓") label)))
+            (push (cons label index) choices)
+            (when (and option (eq (plist-get item :selected) t)) (setq default label)))))
+      (setq index (1+ index)))
+    (setq choices (nreverse choices))
+    (if (not choices)
+        -1
+      (let ((chosen (completing-read
+                     (if default (format-prompt (string-trim-right prompt ": *") default) prompt)
+                     (lambda (string predicate action)
+                       (if (eq action 'metadata)
+                           '(metadata (display-sort-function . identity)
+                                      (cycle-sort-function . identity))
+                         (complete-with-action action choices string predicate)))
+                     nil t nil nil default)))
+        (or (cdr (assoc chosen choices)) -1)))))
+
+(defun portal-web--choose-files (message)
+  "Choose files for MESSAGE's file chooser; return (0 . FILES), or (-1).
+A chooser that takes several asks again until a directory is chosen,
+as by RET with the minibuffer's directory unchanged."
+  (let ((multiple (eq (plist-get message :multiple) t)) (files nil) (done nil))
+    (while (not done)
+      (let ((file (expand-file-name
+                   (read-file-name (cond ((not multiple) "Choose a file: ")
+                                         (files (format "Add a file (%d chosen; RET ends): "
+                                                        (length files)))
+                                         (t "Choose a file (several may be): "))
+                                   nil nil t))))
+        (if (file-directory-p file)
+            (setq done t)
+          (unless (member file files) (setq files (append files (list file))))
+          (setq done (not multiple)))))
+    (if files (cons 0 (vconcat files)) '(-1))))
+
+(defun portal-web--allow-media (message)
+  "Ask whether MESSAGE's page may use the devices it names; return (0) or (-1)."
+  (let ((host (plist-get message :host))
+        (what (pcase (list (plist-get message :camera) (plist-get message :microphone))
+                ('(t t) "camera and microphone")
+                (`(t ,_) "camera")
+                (_ "microphone"))))
+    (if (y-or-n-p (format "Allow %s to use your %s? It may use it again until Emacs quits. "
+                          (if (seq-empty-p host) "this page" (format "“%s”" host))
+                          what))
+        '(0)
+      '(-1))))
+
 ;; Windows that pages open, as window.open and links to target=_blank do.
 (defun portal-web--opened (event)
   "Give the window that EVENT's page opened, a new web view, a buffer.
@@ -1067,9 +1250,10 @@ The app receives it through `window.portalBridge.receive'."
 (defun portal-web--bridge (target)
   "Pass each message waiting on TARGET's bridge to `portal-web-bridge-function'.
 The view's own messages are handled here instead: \"page\" reports each
-page it commits, \"follow\" each click on a link to a local file, and
+page it commits, \"follow\" each click on a link to a local file,
 \"download\" how each download goes and \"print\" how printing to a file
-ended, in any web view.
+ended, in any web view, \"question\" what its page asks the user and
+\"copied\" what it copied, which goes in the kill ring.
 Receiving the messages lets the next ones send a new record."
   (mapc (lambda (message)
           (pcase (plist-get message :type)
@@ -1077,6 +1261,8 @@ Receiving the messages lets the next ones send a new record."
             ("follow" (portal-web--queue 'portal-web-follow target (plist-get message :url)))
             ("download" (portal-web--download message))
             ("print" (portal-web--printed message))
+            ("question" (portal-web--question target message))
+            ("copied" (kill-new (plist-get message :text)))
             (_ (when portal-web-bridge-function (funcall portal-web-bridge-function message)))))
         (json-parse-string (portal--web-receive target) :object-type 'plist)))
 

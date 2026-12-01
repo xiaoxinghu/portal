@@ -574,6 +574,7 @@ static const struct portal_web_host web_host = {
     .view_find = portal_linux_view_find,
     .input_settle = portal_linux_input_settle,
     .input_cursor = portal_linux_input_cursor,
+    .input_cursor_image = portal_linux_input_cursor_image,
     .stage_new = portal_linux_stage_new,
     .stage_ready = portal_linux_stage_ready,
     .stage_start = portal_linux_stage_start,
@@ -600,6 +601,9 @@ static const struct portal_web_host web_host = {
     .found = portal_web_found,
     .media = portal_web_media,
     .links_script = portal_web_links_script,
+    .ask = portal_web_ask,
+    .copied = portal_web_copied,
+    .media_granted = portal_web_media_granted,
 };
 
 /* JavaScriptCore stops threads for its collector with a signal, SIGUSR1
@@ -738,6 +742,22 @@ bool portal_web_go(portal_view *web, portal_history step, portal_text *error)
 {
     const struct portal_web_object *object = page_of(web, error);
     return object && object->go(web, step, error);
+}
+
+bool portal_web_answer(portal_view *web, uint64_t question, int64_t choice,
+                       const portal_string *texts, size_t count, portal_text *error)
+{
+    const struct portal_web_object *object = page_of(web, error);
+    return object && object->answer(web, question, choice, texts, count, error);
+}
+
+/* Before the first web view, no page has a clipboard to be told of. */
+bool portal_web_clipboard(portal_string text, portal_text *error)
+{
+    (void) error;
+    if (web_object)
+        web_object->clipboard(text);
+    return true;
 }
 
 bool portal_web_post(portal_view *web, portal_string json, uint64_t token, portal_text *error)

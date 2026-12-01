@@ -190,6 +190,10 @@ static void point(struct portal_view *view)
     GdkWindow *window = view->widget ? widget_window(view->widget) : NULL;
     if (!window)
         return;
+    if (view->cursor_image) {
+        gdk_window_set_cursor(window, view->cursor_image);
+        return;
+    }
     GdkCursor *cursor =
         view->cursor ? gdk_cursor_new_from_name(gdk_window_get_display(window), view->cursor) : NULL;
     gdk_window_set_cursor(window, cursor);
@@ -199,10 +203,46 @@ static void point(struct portal_view *view)
 
 void portal_linux_input_cursor(struct portal_view *view, const char *name)
 {
-    if (view->cursor == name)
+    if (view->cursor == name && !view->cursor_image)
         return;
     view->cursor = name;
+    g_clear_object(&view->cursor_image);
     point(view);
+}
+
+bool portal_linux_input_cursor_image(struct portal_view *view, GBytes *pixels, int width,
+                                     int height, int stride, int hotspot_x, int hotspot_y)
+{
+    gsize size = 0;
+    const guchar *data = g_bytes_get_data(pixels, &size);
+    if (!view->widget || width <= 0 || height <= 0 || stride < width * 4
+        || size < (gsize) stride * (gsize) height)
+        return false;
+    /* The image is in device pixels: a surface of the widget's scale shows
+       it at its size on screen, as the page's own pixels are. */
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surface);
+        return false;
+    }
+    /* A copy, which GDK may keep. */
+    unsigned char *rows = cairo_image_surface_get_data(surface);
+    int pitch = cairo_image_surface_get_stride(surface);
+    for (int y = 0; y < height; y++)
+        memcpy(rows + (size_t) y * pitch, data + (size_t) y * stride, (size_t) width * 4);
+    cairo_surface_mark_dirty(surface);
+    int scale = gtk_widget_get_scale_factor(view->widget);
+    cairo_surface_set_device_scale(surface, scale, scale);
+    GdkCursor *cursor = gdk_cursor_new_from_surface(gtk_widget_get_display(view->widget), surface,
+                                                    (double) hotspot_x / scale,
+                                                    (double) hotspot_y / scale);
+    cairo_surface_destroy(surface);
+    if (!cursor)
+        return false;
+    g_clear_object(&view->cursor_image);
+    view->cursor_image = cursor;
+    point(view);
+    return true;
 }
 
 static void widget_mapped(GtkWidget *widget, gpointer data)
@@ -246,6 +286,8 @@ static void composing(GtkIMContext *method, gpointer data)
     /* Some input methods change the preedit after a commit, with no new
        start. */
     view->composing = true;
+    if (view->dead)
+        return;
     gtk_im_context_get_preedit_string(method, &text, NULL, &cursor);
     view->class->preedit(view->content, text ? text : "", cursor);
     g_free(text);
@@ -263,7 +305,8 @@ static void composing_ended(GtkIMContext *method, gpointer data)
     (void) method;
     struct portal_view *view = data;
     view->composing = false;
-    view->class->preedit(view->content, "", 0);
+    if (!view->dead)
+        view->class->preedit(view->content, "", 0);
 }
 
 void portal_linux_input_open(struct portal_view *view)
@@ -322,6 +365,7 @@ void portal_linux_input_close(struct portal_view *view)
     view->method = NULL;
     g_string_free(view->typed, TRUE);
     view->typed = NULL;
+    g_clear_object(&view->cursor_image);
     g_signal_handlers_disconnect_by_data(view->widget, view);
     gtk_widget_destroy(view->widget);
     g_object_unref(view->widget);
@@ -420,6 +464,12 @@ static portal_chord chord_of(const GdkEventKey *event)
     return (portal_chord) {character, modifiers};
 }
 
+/* Whether KEYVAL is a dead key's, such as dead_acute. */
+static bool dead_key(guint keyval)
+{
+    return keyval >= GDK_KEY_dead_grave && keyval <= GDK_KEY_dead_longsolidusoverlay;
+}
+
 /* Give EVENT to VIEW's app: its input method first, then its content with
    the text the input method committed for it.  A press the input method
    took for itself goes no further: one it is composing with, one that
@@ -428,10 +478,25 @@ static portal_chord chord_of(const GdkEventKey *event)
 static void deliver(struct portal_view *view, GdkEventKey *event)
 {
     bool before = view->composing;
-    view->keying = before ? PORTAL_KEYING_COMPOSING : PORTAL_KEYING_PLAIN;
+    bool press = event->type == GDK_KEY_PRESS;
+    /* A dead key's press, for a content with DEAD_KEYS, begins what the
+       input method composes as a dead key's: what it commits goes with the
+       press that ends it, as PLAIN. */
+    if (press && !before && view->class->dead_keys && dead_key(event->keyval))
+        view->dead = true;
+    view->keying = before && !view->dead ? PORTAL_KEYING_COMPOSING : PORTAL_KEYING_PLAIN;
     g_string_truncate(view->typed, 0);
     bool taken = gtk_im_context_filter_keypress(view->method, event);
     view->keying = PORTAL_KEYING_NONE;
+    if (view->dead && press) {
+        if (!view->composing)
+            view->dead = false;
+        if (taken) {
+            view->class->key(view->content, event, view->typed->len ? view->typed->str : NULL,
+                             view->composing);
+            return;
+        }
+    }
     if (taken && (view->composing || before || !view->typed->len))
         return;
     view->class->key(view->content, event, view->typed->len ? view->typed->str : NULL,

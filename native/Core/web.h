@@ -69,6 +69,13 @@ bool portal_web_views_zoom(portal_string host, int64_t percent, portal_text *err
    bridge, as for downloads: its "state", "finished" or "failed", its
    "file", and for a failure the "message" saying why. */
 bool portal_web_views_print(portal_string target, const portal_string *file, portal_text *error);
+#ifdef PORTAL_WEB_TOOLKIT
+/* Answer QUESTION, which web view TARGET's page asked with a "question"
+   message (portal_web_ask), with CHOICE, an index or -1 for dismissed, and
+   TEXTS, as portal_web_answer says. */
+bool portal_web_views_answer(portal_string target, uint64_t question, int64_t choice,
+                             const portal_string *texts, size_t count, portal_text *error);
+#endif
 /* Pass the JSON object JSON to hosted web view TARGET's app over its bridge. */
 bool portal_web_views_send(portal_string target, portal_string json, portal_text *error);
 /* Return, as a JSON array, the messages waiting for Emacs on web view

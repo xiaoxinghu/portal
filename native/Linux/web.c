@@ -49,8 +49,19 @@
    keydown after its dispatch, with its modifiers, its time and whether the
    page prevented its default; the time, which Portal gave the press, says
    which press the report is for (event_time); and an offered chord is
-   used when the page prevented it (key_reported). */
+   used when the page prevented it (key_reported).
+
+   What a toolkit would draw, Emacs asks.  WPE WebKit draws no dialog,
+   menu or file chooser: it emits a signal, which a host answers then or
+   later.  A script's dialog, a <select>'s menu, the context menu, a file
+   chooser and a request for a camera or microphone are each a question,
+   kept on WebKit's thread until answered, and sent to Lisp as a "question"
+   message (portal_web_ask), which asks in the minibuffer and answers with
+   portal_web_answer.  The clipboard is Emacs's: a page's copy goes to
+   Emacs's kill ring, and its paste reads what the main thread last
+   learned the clipboard holds (PortalClipboard). */
 #define _GNU_SOURCE
+#include <inttypes.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -295,6 +306,12 @@ struct page {
     guint offer_timer;
     uint64_t offer_number;
 
+    /* Questions asked and not answered, WebKit's thread's (struct
+       question); and the main thread's media questions, by number, with
+       what to grant once allowed (struct media). */
+    GList *questions;
+    GHashTable *media;
+
     /* The compositor took no DMABUF of the page's: it shows nothing. */
     atomic_bool unshowable;
     atomic_ullong rendered, memory_frames;
@@ -344,6 +361,7 @@ G_DECLARE_FINAL_TYPE(PortalDisplay, portal_display, PORTAL, DISPLAY, WPEDisplay)
 G_DECLARE_FINAL_TYPE(PortalToplevel, portal_toplevel, PORTAL, TOPLEVEL, WPEToplevel)
 G_DECLARE_FINAL_TYPE(PortalWPEView, portal_wpe_view, PORTAL, WPE_VIEW, WPEView)
 G_DECLARE_FINAL_TYPE(PortalMethod, portal_method, PORTAL, METHOD, WPEInputMethodContext)
+G_DECLARE_FINAL_TYPE(PortalClipboard, portal_clipboard, PORTAL, CLIPBOARD, WPEClipboard)
 
 struct _PortalDisplay {
     WPEDisplay parent;
@@ -371,6 +389,11 @@ struct _PortalMethod {
     struct page *page;
 };
 G_DEFINE_FINAL_TYPE(PortalMethod, portal_method, WPE_TYPE_INPUT_METHOD_CONTEXT)
+
+struct _PortalClipboard {
+    WPEClipboard parent;
+};
+G_DEFINE_FINAL_TYPE(PortalClipboard, portal_clipboard, WPE_TYPE_CLIPBOARD)
 
 /* The page whose WebKit view is being made: a view and its input method
    are made inside webkit_web_view's construction, which takes no data. */
@@ -459,6 +482,11 @@ static gpointer display_get_egl_display(WPEDisplay *display, GError **error)
     return self->egl;
 }
 
+static WPEClipboard *display_get_clipboard(WPEDisplay *display)
+{
+    return g_object_new(portal_clipboard_get_type(), "display", display, NULL);
+}
+
 static void portal_display_class_init(PortalDisplayClass *class)
 {
     WPEDisplayClass *display = WPE_DISPLAY_CLASS(class);
@@ -468,6 +496,7 @@ static void portal_display_class_init(PortalDisplayClass *class)
     display->get_drm_device = display_get_drm_device;
     display->get_egl_display = display_get_egl_display;
     display->create_input_method_context = display_create_method;
+    display->get_clipboard = display_get_clipboard;
 }
 static void portal_display_init(PortalDisplay *self) { (void) self; }
 
@@ -528,10 +557,48 @@ static void view_set_cursor_from_name(WPEView *view, const char *name)
     on_main(cursor_on_main, shape, g_free);
 }
 
+struct pointer_image {
+    uint64_t serial;
+    GBytes *pixels;
+    int width, height, stride, hotspot_x, hotspot_y;
+};
+
+static void pointer_image_free(gpointer data)
+{
+    struct pointer_image *image = data;
+    g_bytes_unref(image->pixels);
+    g_free(image);
+}
+
+static gboolean cursor_image_on_main(gpointer data)
+{
+    struct pointer_image *image = data;
+    struct portal_view *view = host->view_find(image->serial);
+    if (view && host->input_cursor_image(view, image->pixels, image->width, image->height,
+                                         image->stride, image->hotspot_x, image->hotspot_y))
+        ((struct page *) view->content)->cursor = "image";
+    return G_SOURCE_REMOVE;
+}
+
+/* A page's own cursor, as CSS's cursor: url(...) gives: an image, in
+   ARGB8888. */
+static void view_set_cursor_from_bytes(WPEView *view, GBytes *bytes, guint width, guint height,
+                                       guint stride, guint hotspot_x, guint hotspot_y)
+{
+    struct page *page = PORTAL_WPE_VIEW(view)->page;
+    if (!page || width > 512 || height > 512)
+        return;
+    struct pointer_image *image = g_new(struct pointer_image, 1);
+    *image = (struct pointer_image) {page->serial, g_bytes_ref(bytes), (int) width, (int) height,
+                                     (int) stride, (int) hotspot_x, (int) hotspot_y};
+    on_main(cursor_image_on_main, image, pointer_image_free);
+}
+
 static void portal_wpe_view_class_init(PortalWPEViewClass *class)
 {
     WPE_VIEW_CLASS(class)->render_buffer = view_render_buffer;
     WPE_VIEW_CLASS(class)->set_cursor_from_name = view_set_cursor_from_name;
+    WPE_VIEW_CLASS(class)->set_cursor_from_bytes = view_set_cursor_from_bytes;
 }
 static void portal_wpe_view_init(PortalWPEView *self) { (void) self; }
 
@@ -567,6 +634,232 @@ static void portal_method_class_init(PortalMethodClass *class)
     method->filter_key_event = method_filter_key;
 }
 static void portal_method_init(PortalMethod *self) { (void) self; }
+
+/* The clipboard, which is Emacs's.  WebKit reads a clipboard on its own
+   thread and at once, and GTK's is the main thread's and answers later: so
+   WebKit's thread reads what the main thread last learned the system's
+   clipboard holds (held).  GTK in Emacs's process cannot read what Emacs
+   itself put on the clipboard, and Emacs does not see what GTK puts there
+   once Emacs has owned it: so Emacs says what it puts there
+   (web_clipboard), what a page copies goes to Emacs, which puts it there
+   and in its kill ring (copied_on_main), and GTK reads only what other
+   programs put there, each time its owner changes (clipboard_owned). */
+
+/* What the system's clipboard held when the main thread last learned it,
+   by format, an interned string, to GBytes, under LOCK.  Text is
+   "text/plain;charset=utf-8" and "text/plain". */
+static struct {
+    GMutex lock;
+    GHashTable *formats;
+} held;
+
+static const char plain_utf8[] = "text/plain;charset=utf-8", plain[] = "text/plain",
+                  html[] = "text/html";
+
+static GBytes *clipboard_read(WPEClipboard *clipboard, const char *format)
+{
+    (void) clipboard;
+    g_mutex_lock(&held.lock);
+    GBytes *bytes = held.formats ? g_hash_table_lookup(held.formats, g_intern_string(format)) : NULL;
+    if (bytes)
+        g_bytes_ref(bytes);
+    g_mutex_unlock(&held.lock);
+    return bytes;
+}
+
+/* The page last given input or a menu's choice, WebKit's thread's: the
+   page that copies, since a page copies only for its user. */
+static struct page *acting;
+
+/* What a page copied, the main thread's from SERIAL's page: WebKit holds
+   it, with formats Emacs's clipboard does not, until the clipboard
+   changes to something else. */
+struct copied {
+    uint64_t serial;
+    GBytes *text;
+};
+
+static void copied_free(struct copied *copied)
+{
+    if (!copied)
+        return;
+    if (copied->text)
+        g_bytes_unref(copied->text);
+    g_free(copied);
+}
+
+static struct copied *copying;
+
+/* A page copied: Emacs puts its text on the clipboard and in its kill
+   ring, which it tells the pages of (web_clipboard), and WebKit keeps what
+   it copied. */
+static gboolean copied_on_main(gpointer data)
+{
+    struct copied *copied = data;
+    copied_free(copying);
+    copying = copied;
+    struct portal_view *view = copied->serial ? host->view_find(copied->serial) : NULL;
+    gsize size = 0;
+    const char *text = copied->text ? g_bytes_get_data(copied->text, &size) : NULL;
+    if (view && text)
+        host->copied((portal_string) {view->target, view->target_length},
+                     (portal_string) {text, size});
+    return G_SOURCE_REMOVE;
+}
+
+/* WebKit's clipboard changed: a page copied, for LOCAL, or the system's
+   changed, as the main thread learned. */
+static void clipboard_changed(WPEClipboard *clipboard, GPtrArray *formats, gboolean local,
+                              WPEClipboardContent *content)
+{
+    if (local && content) {
+        struct copied *copied = g_new0(struct copied, 1);
+        copied->serial = acting ? acting->serial : 0;
+        const char *text = wpe_clipboard_content_get_text(content);
+        if (text)
+            copied->text = g_bytes_new(text, strlen(text));
+        on_main(copied_on_main, copied, NULL);
+    }
+    WPE_CLIPBOARD_CLASS(portal_clipboard_parent_class)->changed(clipboard, formats, local, content);
+}
+
+static void portal_clipboard_class_init(PortalClipboardClass *class)
+{
+    WPE_CLIPBOARD_CLASS(class)->read = clipboard_read;
+    WPE_CLIPBOARD_CLASS(class)->changed = clipboard_changed;
+}
+static void portal_clipboard_init(PortalClipboard *self) { (void) self; }
+
+/* What the main thread read of the system's clipboard, for WebKit's: the
+   reading of GENERATION, waiting for WAITING answers. */
+struct reading {
+    uint64_t generation;
+    unsigned waiting;
+    GBytes *text, *html;
+};
+
+static uint64_t readings;
+
+static gboolean read_on_webkit(gpointer data)
+{
+    struct reading *reading = data;
+    GHashTable *formats = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL,
+                                                (GDestroyNotify) g_bytes_unref);
+    GPtrArray *names = g_ptr_array_new();
+    if (reading->text) {
+        g_hash_table_insert(formats, (gpointer) g_intern_static_string(plain_utf8),
+                            g_bytes_ref(reading->text));
+        g_hash_table_insert(formats, (gpointer) g_intern_static_string(plain),
+                            g_bytes_ref(reading->text));
+        g_ptr_array_add(names, (gpointer) g_intern_static_string(plain));
+        g_ptr_array_add(names, (gpointer) g_intern_static_string(plain_utf8));
+    }
+    if (reading->html) {
+        g_hash_table_insert(formats, (gpointer) g_intern_static_string(html),
+                            g_bytes_ref(reading->html));
+        g_ptr_array_add(names, (gpointer) g_intern_static_string(html));
+    }
+    g_ptr_array_add(names, NULL);
+    g_mutex_lock(&held.lock);
+    if (held.formats)
+        g_hash_table_unref(held.formats);
+    held.formats = formats;
+    g_mutex_unlock(&held.lock);
+    WPEClipboard *clipboard = webkit.display ? wpe_display_get_clipboard(webkit.display) : NULL;
+    if (clipboard)
+        WPE_CLIPBOARD_CLASS(portal_clipboard_parent_class)
+            ->changed(clipboard, names->len > 1 ? names : NULL, FALSE, NULL);
+    g_ptr_array_unref(names);
+    return G_SOURCE_REMOVE;
+}
+
+static void reading_free(gpointer data)
+{
+    struct reading *reading = data;
+    if (reading->text)
+        g_bytes_unref(reading->text);
+    if (reading->html)
+        g_bytes_unref(reading->html);
+    g_free(reading);
+}
+
+static bool same_bytes(GBytes *a, GBytes *b)
+{
+    return a == b || (a && b && g_bytes_equal(a, b));
+}
+
+/* Whether the clipboard holds TEXT, which a page copied: WebKit has it
+   already, with formats the clipboard does not.  Anything else is
+   another's, and WebKit's copy no longer the clipboard's. */
+static bool still_copied(GBytes *text)
+{
+    if (copying && same_bytes(text, copying->text))
+        return true;
+    copied_free(copying);
+    copying = NULL;
+    return false;
+}
+
+/* One of READING's two requests answered: once both have, unless the
+   clipboard changed again since, WebKit's thread takes what they read.
+   Nothing read is as likely as not Emacs's own selection, which it says
+   itself (web_clipboard). */
+static void reading_answered(struct reading *reading)
+{
+    if (--reading->waiting)
+        return;
+    if (reading->generation != readings || (!reading->text && !reading->html)
+        || still_copied(reading->text)) {
+        reading_free(reading);
+        return;
+    }
+    on_webkit(read_on_webkit, reading, reading_free);
+}
+
+static void read_text(GtkClipboard *clipboard, const gchar *text, gpointer data)
+{
+    (void) clipboard;
+    struct reading *reading = data;
+    if (text)
+        reading->text = g_bytes_new(text, strlen(text));
+    reading_answered(reading);
+}
+
+static void read_html(GtkClipboard *clipboard, GtkSelectionData *selection, gpointer data)
+{
+    (void) clipboard;
+    struct reading *reading = data;
+    gint length = selection ? gtk_selection_data_get_length(selection) : -1;
+    if (length > 0)
+        reading->html = g_bytes_new(gtk_selection_data_get_data(selection), (gsize) length);
+    reading_answered(reading);
+}
+
+/* Emacs took the clipboard, holding TEXT, which GTK cannot read from
+   Emacs's own process: WebKit's thread takes TEXT as the system's. */
+static void web_clipboard(portal_string text)
+{
+    readings++;
+    struct reading *reading = g_new0(struct reading, 1);
+    reading->text = g_bytes_new(text.data, text.length);
+    if (still_copied(reading->text))
+        reading_free(reading);
+    else
+        on_webkit(read_on_webkit, reading, reading_free);
+}
+
+/* Read the system's clipboard for WebKit, as its owner changed. */
+static void clipboard_owned(GtkClipboard *clipboard, GdkEvent *event, gpointer data)
+{
+    (void) event, (void) data;
+    readings++;
+    struct reading *reading = g_new0(struct reading, 1);
+    reading->generation = readings;
+    reading->waiting = 2;
+    gtk_clipboard_request_text(clipboard, read_text, reading);
+    gtk_clipboard_request_contents(clipboard, gdk_atom_intern_static_string(html), read_html,
+                                   reading);
+}
 
 /* The stage's source. */
 
@@ -735,6 +1028,9 @@ static bool webkit_start(const struct portal_wayland *wayland, portal_text *erro
         GMainLoop *loop = g_main_loop_new(webkit.context, FALSE);
         webkit.owner = g_thread_new("portal-webkit", webkit_run, loop);
         on_webkit_wait(webkit_make, NULL);
+        GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+        g_signal_connect(clipboard, "owner-change", G_CALLBACK(clipboard_owned), NULL);
+        clipboard_owned(clipboard, NULL, NULL);
     }
     return webkit.display != NULL || host->fail(error, "WebKit could not make a display for Portal");
 }
@@ -1694,76 +1990,6 @@ static void web_closed(WebKitWebView *web, gpointer data)
     on_main(closed_on_main, GSIZE_TO_POINTER(((struct page *) data)->serial), NULL);
 }
 
-/* The camera and microphone, as the core decides.  WPE WebKit says which
-   devices, but not which frame asks: the page's origin stands for it. */
-
-struct media_asked {
-    uint64_t serial;
-    WebKitPermissionRequest *request; /* WebKit's thread's reference. */
-    char *origin;
-    unsigned devices;
-    bool granted;
-};
-
-static void media_asked_free(gpointer data)
-{
-    struct media_asked *asked = data;
-    g_object_unref(asked->request);
-    g_free(asked->origin);
-    g_free(asked);
-}
-
-static gboolean media_on_webkit(gpointer data)
-{
-    struct media_asked *asked = data;
-    if (asked->granted)
-        webkit_permission_request_allow(asked->request);
-    else
-        webkit_permission_request_deny(asked->request);
-    return G_SOURCE_REMOVE;
-}
-
-static gboolean media_on_main(gpointer data)
-{
-    struct media_asked *asked = data;
-    struct portal_view *view = host->view_find(asked->serial);
-    portal_string origin = borrowed(asked->origin);
-    /* No question to ask the user on Linux yet: what the core would ask
-       about is refused. */
-    asked->granted = view && host->media(target_of(view), origin, origin, asked->devices)
-                                 == PORTAL_PERMISSION_GRANT;
-    on_webkit(media_on_webkit, asked, media_asked_free);
-    return G_SOURCE_REMOVE;
-}
-
-static gboolean web_permission(WebKitWebView *web, WebKitPermissionRequest *request,
-                               gpointer data)
-{
-    if (!WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request))
-        return FALSE; /* WebKit's own answer: no. */
-    WebKitUserMediaPermissionRequest *media = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request);
-    unsigned devices = (webkit_user_media_permission_is_for_video_device(media)
-                            ? PORTAL_MEDIA_CAMERA : 0)
-                     | (webkit_user_media_permission_is_for_audio_device(media)
-                            ? PORTAL_MEDIA_MICROPHONE : 0);
-    const char *url = webkit_web_view_get_uri(web);
-    WebKitSecurityOrigin *origin = url ? webkit_security_origin_new_for_uri(url) : NULL;
-    if (!devices || webkit_user_media_permission_is_for_display_device(media) || !origin) {
-        if (origin)
-            webkit_security_origin_unref(origin);
-        webkit_permission_request_deny(request);
-        return TRUE;
-    }
-    struct media_asked *asked = g_new0(struct media_asked, 1);
-    asked->serial = ((struct page *) data)->serial;
-    asked->request = g_object_ref(request);
-    asked->origin = webkit_security_origin_to_string(origin);
-    asked->devices = devices;
-    webkit_security_origin_unref(origin);
-    on_main(media_on_main, asked, NULL);
-    return TRUE;
-}
-
 /* Finding.  WebKit's find in page starts after the page's selection, so a
    script in a world of its own first puts the selection where finding
    starts, from what is on screen, as on macOS; WebKit then selects the
@@ -1915,6 +2141,553 @@ static void finding_anew(struct page *page, bool lost)
         find_free(page->finding_now);
         page->finding_now = NULL;
     }
+}
+
+
+/* Questions: what a toolkit would draw for the page, asked by Emacs. */
+
+enum question_kind {
+    QUESTION_DIALOG, /* A script's alert, confirm, prompt, or leaving the page. */
+    QUESTION_SELECT, /* A <select>'s menu. */
+    QUESTION_MENU,   /* The context menu. */
+    QUESTION_FILES,  /* A file chooser. */
+    QUESTION_MEDIA,  /* The use of a camera or microphone. */
+};
+
+/* A question the page waits on, WebKit's thread's, from when it is asked
+   until it is answered, which WebKit requires of every one. */
+struct question {
+    uint64_t number;
+    enum question_kind kind;
+    struct page *page;
+    WebKitScriptDialog *dialog;
+    WebKitOptionMenu *menu;
+    GPtrArray *actions; /* The context menu's, a GAction for each item offered. */
+    WebKitFileChooserRequest *files;
+    WebKitPermissionRequest *permission;
+};
+
+static atomic_ullong questions_asked;
+
+static struct question *question_new(struct page *page, enum question_kind kind)
+{
+    struct question *question = g_new0(struct question, 1);
+    question->number = atomic_fetch_add(&questions_asked, 1) + 1;
+    question->kind = kind;
+    question->page = page;
+    page->questions = g_list_append(page->questions, question);
+    return question;
+}
+
+/* The question of PAGE numbered NUMBER, no longer kept, or NULL. */
+static struct question *question_take(struct page *page, uint64_t number)
+{
+    for (GList *link = page->questions; link; link = link->next) {
+        struct question *question = link->data;
+        if (question->number == number) {
+            page->questions = g_list_delete_link(page->questions, link);
+            return question;
+        }
+    }
+    return NULL;
+}
+
+static void option_menu_closed(WebKitOptionMenu *menu, gpointer data);
+
+/* Answer QUESTION, no longer kept: CHOICE, the index chosen or -1 for
+   dismissed, with TEXTS, NULL-terminated, what was written or chosen. */
+static void question_answer(struct question *question, int64_t choice, char **texts)
+{
+    switch (question->kind) {
+    case QUESTION_DIALOG: {
+        WebKitScriptDialog *dialog = question->dialog;
+        switch (webkit_script_dialog_get_dialog_type(dialog)) {
+        case WEBKIT_SCRIPT_DIALOG_CONFIRM:
+        case WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM:
+            webkit_script_dialog_confirm_set_confirmed(dialog, choice == 0);
+            break;
+        case WEBKIT_SCRIPT_DIALOG_PROMPT:
+            /* Cancelled, the page's prompt() returns null. */
+            if (choice == 0)
+                webkit_script_dialog_prompt_set_text(dialog, texts && texts[0] ? texts[0] : "");
+            break;
+        case WEBKIT_SCRIPT_DIALOG_ALERT:
+            break;
+        }
+        webkit_script_dialog_close(dialog);
+        webkit_script_dialog_unref(dialog);
+        break;
+    }
+    case QUESTION_SELECT:
+        g_signal_handlers_disconnect_by_func(question->menu, option_menu_closed, question);
+        if (choice >= 0 && (guint64) choice < webkit_option_menu_get_n_items(question->menu))
+            webkit_option_menu_activate_item(question->menu, (guint) choice);
+        else
+            webkit_option_menu_close(question->menu);
+        g_object_unref(question->menu);
+        break;
+    case QUESTION_MENU:
+        if (choice >= 0 && (guint64) choice < question->actions->len) {
+            acting = question->page;
+            g_action_activate(g_ptr_array_index(question->actions, choice), NULL);
+        }
+        g_ptr_array_unref(question->actions);
+        break;
+    case QUESTION_FILES:
+        if (choice == 0 && texts && texts[0])
+            webkit_file_chooser_request_select_files(question->files,
+                                                     (const char *const *) texts);
+        else
+            webkit_file_chooser_request_cancel(question->files);
+        g_object_unref(question->files);
+        break;
+    case QUESTION_MEDIA:
+        if (choice == 0)
+            webkit_permission_request_allow(question->permission);
+        else
+            webkit_permission_request_deny(question->permission);
+        g_object_unref(question->permission);
+        break;
+    }
+    g_free(question);
+}
+
+/* Answer each question PAGE waits on as dismissed: its view is going. */
+static void questions_dismiss(struct page *page)
+{
+    while (page->questions) {
+        struct question *question = page->questions->data;
+        page->questions = g_list_delete_link(page->questions, page->questions);
+        question_answer(question, -1, NULL);
+    }
+}
+
+/* WebKit closed a <select>'s menu itself, as when its page went: the
+   question needs no answer. */
+static void option_menu_closed(WebKitOptionMenu *menu, gpointer data)
+{
+    struct question *question = data;
+    g_signal_handlers_disconnect_by_func(menu, option_menu_closed, question);
+    struct question *kept = question_take(question->page, question->number);
+    if (kept) {
+        g_object_unref(kept->menu);
+        g_free(kept);
+    }
+}
+
+struct asking {
+    uint64_t serial;
+    struct json json;
+};
+
+static void asking_free(gpointer data)
+{
+    struct asking *asking = data;
+    free(asking->json.data);
+    g_free(asking);
+}
+
+static gboolean ask_on_main(gpointer data)
+{
+    struct asking *asking = data;
+    struct portal_view *view = host->view_find(asking->serial);
+    /* A view that has gone answers its questions as it goes. */
+    if (view && !asking->json.failed)
+        host->ask((portal_string) {view->target, view->target_length},
+                  (portal_string) {asking->json.data, asking->json.length});
+    return G_SOURCE_REMOVE;
+}
+
+/* Start the question NUMBER, of KIND, for PAGE's view: what to send Emacs,
+   with the members after these to follow. */
+static struct asking *asking_new(struct page *page, uint64_t number, const char *kind)
+{
+    struct asking *asking = g_new0(struct asking, 1);
+    asking->serial = page->serial;
+    char head[96];
+    int length = snprintf(head, sizeof head, "{\"type\":\"question\",\"question\":%" PRIu64 ",\"kind\":",
+                          number);
+    put(&asking->json, head, (size_t) length);
+    put_string(&asking->json, (portal_string) {kind, strlen(kind)});
+    return asking;
+}
+
+static void put_member(struct json *json, const char *name)
+{
+    put(json, ",", 1);
+    put_string(json, (portal_string) {name, strlen(name)});
+    put(json, ":", 1);
+}
+
+static void put_text(struct json *json, const char *name, const char *text)
+{
+    put_member(json, name);
+    put_string(json, (portal_string) {text ? text : "", text ? strlen(text) : 0});
+}
+
+static void put_flag(struct json *json, const char *name, bool flag)
+{
+    put_member(json, name);
+    put(json, flag ? "true" : "false", flag ? 4 : 5);
+}
+
+/* Send ASKING to Emacs, from the main thread. */
+static void ask(struct asking *asking)
+{
+    put(&asking->json, "}", 1);
+    on_main(ask_on_main, asking, asking_free);
+}
+
+/* The host of PAGE's document, or NULL for one without, such as a file. */
+static char *page_host(struct page *page)
+{
+    const char *url = page->web ? webkit_web_view_get_uri(page->web) : NULL;
+    GUri *uri = url ? g_uri_parse(url, G_URI_FLAGS_NONE, NULL) : NULL;
+    char *name = uri && g_uri_get_host(uri) && *g_uri_get_host(uri)
+                     ? g_ascii_strdown(g_uri_get_host(uri), -1)
+                     : NULL;
+    if (uri)
+        g_uri_unref(uri);
+    return name;
+}
+
+static gboolean web_script_dialog(WebKitWebView *web, WebKitScriptDialog *dialog, gpointer data)
+{
+    (void) web;
+    struct page *page = data;
+    struct question *question = question_new(page, QUESTION_DIALOG);
+    question->dialog = webkit_script_dialog_ref(dialog);
+    const char *kind = "alert";
+    switch (webkit_script_dialog_get_dialog_type(dialog)) {
+    case WEBKIT_SCRIPT_DIALOG_ALERT:
+        break;
+    case WEBKIT_SCRIPT_DIALOG_CONFIRM:
+        kind = "confirm";
+        break;
+    case WEBKIT_SCRIPT_DIALOG_PROMPT:
+        kind = "prompt";
+        break;
+    case WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM:
+        kind = "leave";
+        break;
+    }
+    struct asking *asking = asking_new(page, question->number, kind);
+    char *name = page_host(page);
+    put_text(&asking->json, "host", name);
+    g_free(name);
+    put_text(&asking->json, "message", webkit_script_dialog_get_message(dialog));
+    if (webkit_script_dialog_get_dialog_type(dialog) == WEBKIT_SCRIPT_DIALOG_PROMPT)
+        put_text(&asking->json, "text", webkit_script_dialog_prompt_get_default_text(dialog));
+    ask(asking);
+    return TRUE;
+}
+
+static gboolean web_option_menu(WebKitWebView *web, WebKitOptionMenu *menu,
+                                WebKitRectangle *rectangle, gpointer data)
+{
+    (void) web, (void) rectangle;
+    struct page *page = data;
+    struct question *question = question_new(page, QUESTION_SELECT);
+    question->menu = g_object_ref(menu);
+    g_signal_connect(menu, "close", G_CALLBACK(option_menu_closed), question);
+    struct asking *asking = asking_new(page, question->number, "select");
+    put_member(&asking->json, "items");
+    put(&asking->json, "[", 1);
+    guint count = webkit_option_menu_get_n_items(menu);
+    for (guint i = 0; i < count; i++) {
+        WebKitOptionMenuItem *item = webkit_option_menu_get_item(menu, i);
+        put(&asking->json, i ? ",{\"label\":" : "{\"label\":", i ? 10 : 9);
+        const char *label = webkit_option_menu_item_get_label(item);
+        put_string(&asking->json, (portal_string) {label ? label : "", label ? strlen(label) : 0});
+        put_flag(&asking->json, "enabled", webkit_option_menu_item_is_enabled(item));
+        put_flag(&asking->json, "group", webkit_option_menu_item_is_group_label(item));
+        put_flag(&asking->json, "grouped", webkit_option_menu_item_is_group_child(item));
+        put_flag(&asking->json, "selected", webkit_option_menu_item_is_selected(item));
+        put(&asking->json, "}", 1);
+    }
+    put(&asking->json, "]", 1);
+    ask(asking);
+    return TRUE;
+}
+
+/* Whether the context menu offers ACTION: not those that wait for what
+   Linux's pages cannot do yet, windows, downloads, the inspector and full
+   screen, nor those that do nothing. */
+static bool offered(WebKitContextMenuAction action)
+{
+    switch (action) {
+    case WEBKIT_CONTEXT_MENU_ACTION_NO_ACTION:
+    case WEBKIT_CONTEXT_MENU_ACTION_NO_GUESSES_FOUND:
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_LINK_IN_NEW_WINDOW:
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_IMAGE_IN_NEW_WINDOW:
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_FRAME_IN_NEW_WINDOW:
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_VIDEO_IN_NEW_WINDOW:
+    case WEBKIT_CONTEXT_MENU_ACTION_OPEN_AUDIO_IN_NEW_WINDOW:
+    case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_LINK_TO_DISK:
+    case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_IMAGE_TO_DISK:
+    case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_VIDEO_TO_DISK:
+    case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_AUDIO_TO_DISK:
+    case WEBKIT_CONTEXT_MENU_ACTION_INSPECT_ELEMENT:
+    case WEBKIT_CONTEXT_MENU_ACTION_ENTER_VIDEO_FULLSCREEN:
+        return false;
+    default:
+        return true;
+    }
+}
+
+/* Add MENU's items to ACTIONS and ASKING, each under the labels of the
+   submenus it is in, PATH. */
+static void menu_items(WebKitContextMenu *menu, const char *path, GPtrArray *actions,
+                       struct asking *asking)
+{
+    for (GList *link = webkit_context_menu_get_items(menu); link; link = link->next) {
+        WebKitContextMenuItem *item = link->data;
+        if (webkit_context_menu_item_is_separator(item))
+            continue;
+        const char *title = webkit_context_menu_item_get_title(item);
+        WebKitContextMenu *submenu = webkit_context_menu_item_get_submenu(item);
+        if (submenu) {
+            char *inner = path ? g_strdup_printf("%s: %s", path, title ? title : "")
+                               : g_strdup(title ? title : "");
+            menu_items(submenu, inner, actions, asking);
+            g_free(inner);
+            continue;
+        }
+        GAction *action = webkit_context_menu_item_get_gaction(item);
+        if (!action || !offered(webkit_context_menu_item_get_stock_action(item)))
+            continue;
+        put(&asking->json, actions->len ? "," : "", actions->len ? 1 : 0);
+        g_ptr_array_add(actions, g_object_ref(action));
+        char *label = path ? g_strdup_printf("%s: %s", path, title ? title : "")
+                           : g_strdup(title ? title : "");
+        put(&asking->json, "{\"label\":", 9);
+        put_string(&asking->json, (portal_string) {label, strlen(label)});
+        g_free(label);
+        put_flag(&asking->json, "enabled", g_action_get_enabled(action));
+        GVariant *state = g_action_get_state(action);
+        if (state) {
+            put_flag(&asking->json, "checked",
+                     g_variant_is_of_type(state, G_VARIANT_TYPE_BOOLEAN)
+                         && g_variant_get_boolean(state));
+            g_variant_unref(state);
+        }
+        put(&asking->json, "}", 1);
+    }
+}
+
+static gboolean web_context_menu(WebKitWebView *web, WebKitContextMenu *menu,
+                                 WebKitHitTestResult *hit, gpointer data)
+{
+    (void) web, (void) hit;
+    struct page *page = data;
+    /* WebKit acts for the latest context menu only: an earlier one is
+       answered by none. */
+    for (GList *link = page->questions; link;) {
+        GList *next = link->next;
+        struct question *question = link->data;
+        if (question->kind == QUESTION_MENU) {
+            page->questions = g_list_delete_link(page->questions, link);
+            question_answer(question, -1, NULL);
+        }
+        link = next;
+    }
+    struct question *question = question_new(page, QUESTION_MENU);
+    question->actions = g_ptr_array_new_with_free_func(g_object_unref);
+    struct asking *asking = asking_new(page, question->number, "menu");
+    put_member(&asking->json, "items");
+    put(&asking->json, "[", 1);
+    menu_items(menu, NULL, question->actions, asking);
+    put(&asking->json, "]", 1);
+    ask(asking);
+    /* WebKit then lets the items' actions act for this menu. */
+    return TRUE;
+}
+
+static gboolean web_file_chooser(WebKitWebView *web, WebKitFileChooserRequest *request,
+                                 gpointer data)
+{
+    (void) web;
+    struct page *page = data;
+    struct question *question = question_new(page, QUESTION_FILES);
+    question->files = g_object_ref(request);
+    struct asking *asking = asking_new(page, question->number, "files");
+    put_flag(&asking->json, "multiple", webkit_file_chooser_request_get_select_multiple(request));
+    const struct {
+        const char *name;
+        const char *const *values;
+    } lists[] = {{"types", webkit_file_chooser_request_get_mime_types(request)},
+                 {"selected", webkit_file_chooser_request_get_selected_files(request)}};
+    for (size_t i = 0; i < G_N_ELEMENTS(lists); i++) {
+        put_member(&asking->json, lists[i].name);
+        put(&asking->json, "[", 1);
+        for (size_t j = 0; lists[i].values && lists[i].values[j]; j++) {
+            put(&asking->json, j ? "," : "", j ? 1 : 0);
+            put_string(&asking->json, (portal_string) {lists[i].values[j],
+                                                       strlen(lists[i].values[j])});
+        }
+        put(&asking->json, "]", 1);
+    }
+    ask(asking);
+    return TRUE;
+}
+
+/* What the user is asked to let a page use, and what to grant once they
+   do: the main thread's, until answered. */
+struct media {
+    uint64_t serial, number;
+    char *origin, *frame, *host;
+    unsigned devices;
+};
+
+static void media_free(gpointer data)
+{
+    struct media *media = data;
+    g_free(media->origin);
+    g_free(media->frame);
+    g_free(media->host);
+    g_free(media);
+}
+
+struct answered {
+    struct page *page;
+    uint64_t number;
+    int64_t choice;
+    char **texts;
+};
+
+static void answered_free(gpointer data)
+{
+    struct answered *answered = data;
+    g_strfreev(answered->texts);
+    g_free(answered);
+}
+
+static gboolean answer_on_webkit(gpointer data)
+{
+    struct answered *answered = data;
+    struct question *question = question_take(answered->page, answered->number);
+    if (question)
+        question_answer(question, answered->choice, answered->texts);
+    return G_SOURCE_REMOVE;
+}
+
+/* Answer PAGE's question NUMBER with CHOICE, from the main thread. */
+static void answer(struct page *page, uint64_t number, int64_t choice, char **texts)
+{
+    struct answered *answered = g_new0(struct answered, 1);
+    *answered = (struct answered) {page, number, choice, texts};
+    on_webkit(answer_on_webkit, answered, answered_free);
+}
+
+/* The core decides on a page's use of devices; the user, when it asks. */
+static gboolean media_on_main(gpointer data)
+{
+    struct media *media = data;
+    struct portal_view *view = host->view_find(media->serial);
+    if (!view) {
+        media_free(media);
+        return G_SOURCE_REMOVE;
+    }
+    struct page *page = view->content;
+    portal_string target = {view->target, view->target_length};
+    portal_string origin = {media->origin, strlen(media->origin)};
+    portal_string frame = {media->frame, strlen(media->frame)};
+    switch (host->media(target, origin, frame, media->devices)) {
+    case PORTAL_PERMISSION_GRANT:
+        answer(page, media->number, 0, NULL);
+        media_free(media);
+        break;
+    case PORTAL_PERMISSION_DENY:
+        answer(page, media->number, -1, NULL);
+        media_free(media);
+        break;
+    case PORTAL_PERMISSION_ASK: {
+        struct asking *asking = asking_new(page, media->number, "media");
+        put_text(&asking->json, "host", media->host);
+        put_text(&asking->json, "origin", media->origin);
+        put_flag(&asking->json, "camera", media->devices & PORTAL_MEDIA_CAMERA);
+        put_flag(&asking->json, "microphone", media->devices & PORTAL_MEDIA_MICROPHONE);
+        put(&asking->json, "}", 1);
+        if (!asking->json.failed)
+            host->ask(target, (portal_string) {asking->json.data, asking->json.length});
+        asking_free(asking);
+        g_hash_table_insert(page->media, &media->number, media);
+        break;
+    }
+    }
+    return G_SOURCE_REMOVE;
+}
+
+/* The page's origin, as portal_web_parse_url spells one: scheme://host,
+   with :port unless it is the scheme's own. */
+static char *page_origin(struct page *page)
+{
+    const char *url = page->web ? webkit_web_view_get_uri(page->web) : NULL;
+    GUri *uri = url ? g_uri_parse(url, G_URI_FLAGS_SCHEME_NORMALIZE, NULL) : NULL;
+    if (!uri)
+        return g_strdup("");
+    char *name = g_ascii_strdown(g_uri_get_host(uri) ? g_uri_get_host(uri) : "", -1);
+    char *scheme = g_ascii_strdown(g_uri_get_scheme(uri), -1);
+    char *origin = g_uri_get_port(uri) > 0
+                       ? g_strdup_printf("%s://%s:%d", scheme, name, g_uri_get_port(uri))
+                       : g_strdup_printf("%s://%s", scheme, name);
+    g_free(name);
+    g_free(scheme);
+    g_uri_unref(uri);
+    return origin;
+}
+
+/* A page asks to use a camera or microphone: the core's rules decide,
+   which may leave it to the user.  WebKit names no frame that asks, so
+   the frame is the page's own.  Every other permission is refused, as
+   WebKit's default does. */
+static gboolean web_permission(WebKitWebView *web, WebKitPermissionRequest *request,
+                               gpointer data)
+{
+    (void) web;
+    struct page *page = data;
+    if (!WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request))
+        return FALSE;
+    WebKitUserMediaPermissionRequest *media = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request);
+    unsigned devices = (webkit_user_media_permission_is_for_video_device(media)
+                            ? PORTAL_MEDIA_CAMERA
+                            : 0)
+                     | (webkit_user_media_permission_is_for_audio_device(media)
+                            ? PORTAL_MEDIA_MICROPHONE
+                            : 0);
+    if (!devices || webkit_user_media_permission_is_for_display_device(media)) {
+        webkit_permission_request_deny(request);
+        return TRUE;
+    }
+    struct question *question = question_new(page, QUESTION_MEDIA);
+    question->permission = g_object_ref(request);
+    struct media *asked = g_new0(struct media, 1);
+    char *origin = page_origin(page);
+    *asked = (struct media) {page->serial, question->number, origin, g_strdup(origin),
+                             page_host(page), devices};
+    on_main(media_on_main, asked, NULL);
+    return TRUE;
+}
+
+static bool web_answer(struct portal_view *view, uint64_t number, int64_t choice,
+                       const portal_string *texts, size_t count, portal_text *error)
+{
+    (void) error;
+    struct page *page = view->content;
+    struct media *media = g_hash_table_lookup(page->media, &number);
+    if (media) {
+        if (choice == 0)
+            host->media_granted((portal_string) {view->target, view->target_length},
+                                (portal_string) {media->origin, strlen(media->origin)},
+                                (portal_string) {media->frame, strlen(media->frame)},
+                                media->devices);
+        g_hash_table_remove(page->media, &number);
+    }
+    char **copies = g_new0(char *, count + 1);
+    for (size_t i = 0; i < count; i++)
+        copies[i] = g_strndup(texts[i].data, texts[i].length);
+    answer(page, number, choice, copies);
+    return true;
 }
 
 /* The context for a page of DIRECTORY, or of none, made the first time and
@@ -2071,6 +2844,10 @@ static void page_made(struct page *page)
     g_signal_connect(page->web, "create", G_CALLBACK(web_create_window), page);
     g_signal_connect(page->web, "close", G_CALLBACK(web_closed), page);
     g_signal_connect(page->web, "permission-request", G_CALLBACK(web_permission), page);
+    g_signal_connect(page->web, "script-dialog", G_CALLBACK(web_script_dialog), page);
+    g_signal_connect(page->web, "show-option-menu", G_CALLBACK(web_option_menu), page);
+    g_signal_connect(page->web, "context-menu", G_CALLBACK(web_context_menu), page);
+    g_signal_connect(page->web, "run-file-chooser", G_CALLBACK(web_file_chooser), page);
     WebKitFindController *finder = webkit_web_view_get_find_controller(page->web);
     g_signal_connect(finder, "found-text", G_CALLBACK(web_found), page);
     g_signal_connect(finder, "failed-to-find-text", G_CALLBACK(web_not_found), page);
@@ -2091,11 +2868,20 @@ static gboolean page_make(gpointer data)
     g_signal_connect(session, "download-started", G_CALLBACK(download_started), NULL);
     page->context = context_of(page->directory);
     page->provisional = false;
+    /* A page may ask for a camera or microphone, as on macOS; the core's
+       rules and the user decide (web_permission).  The checks use WebKit's
+       own stand-ins for the devices. */
+    WebKitSettings *settings = webkit_settings_new();
+    webkit_settings_set_enable_media_stream(settings, TRUE);
+    const char *mock = getenv("PORTAL_TEST_WEB_MOCK_CAPTURE");
+    if (mock && *mock)
+        webkit_settings_set_enable_mock_capture_devices(settings, TRUE);
     making = page;
     page->web = g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", webkit.display, "web-context",
                              page->context, "network-session", session,
-                             "user-content-manager", content, NULL);
+                             "user-content-manager", content, "settings", settings, NULL);
     making = NULL;
+    g_object_unref(settings);
     g_object_unref(session);
     g_object_unref(content);
     page->family = g_new(unsigned, 1);
@@ -2163,6 +2949,11 @@ static gboolean page_unmake(gpointer data)
         g_object_unref(latest);
         g_object_unref(latest_view);
     }
+    /* WebKit requires an answer to each question, given before the view
+       goes. */
+    questions_dismiss(page);
+    if (acting == page)
+        acting = NULL;
     WebKitUserContentManager *content = webkit_web_view_get_user_content_manager(page->web);
     g_signal_handlers_disconnect_by_data(content, page);
     /* A load under way may have a process of its own, for the site it is
@@ -2194,6 +2985,8 @@ static void page_stop(void *content)
 
 static void page_free(struct page *page)
 {
+    if (page->media)
+        g_hash_table_destroy(page->media);
     pthread_mutex_destroy(&page->lock);
     presses_clear(page);
     g_free(page->preedit);
@@ -2358,6 +3151,7 @@ static gboolean given_on_webkit(gpointer data)
     }
     if (!event)
         return G_SOURCE_REMOVE;
+    acting = page;
     page->typing = given->text;
     wpe_view_event(view, event);
     page->typing = NULL;
@@ -2407,6 +3201,16 @@ static uint64_t give_key(struct page *page, const GdkEventKey *event, const char
     given->keycode = event->hardware_keycode;
     given->keyval = event->keyval;
     given->text = text && *text ? g_strdup(text) : NULL;
+    /* A key that types another character than its own, as the press after
+       a dead key does, is that character to the page, as in a browser: é
+       and not e.  WebKit names a key by its keyval. */
+    gunichar typed = given->text && !*g_utf8_next_char(given->text)
+                         ? g_utf8_get_char(given->text)
+                         : 0;
+    if (press && typed && typed != gdk_keyval_to_unicode(event->keyval)
+        && !(event->keyval >= GDK_KEY_dead_grave
+             && event->keyval <= GDK_KEY_dead_longsolidusoverlay))
+        given->keyval = gdk_unicode_to_keyval(typed);
     /* GIVEN is WebKit's thread's from here on. */
     give(page, given);
     if (!press)
@@ -2650,6 +3454,7 @@ static const struct portal_content_class page_class = {
     .describe = page_describe,
     .copy = page_copy,
     .paste = page_paste,
+    .dead_keys = true,
 };
 
 /* The appearance every page shows: WebKit's dark mode is the process's,
@@ -2700,6 +3505,7 @@ static struct page *page_new(struct portal_view *view, portal_text *error)
     g_queue_init(&page->presses);
     g_queue_init(&page->finds);
     pthread_mutex_init(&page->lock, NULL);
+    page->media = g_hash_table_new_full(g_int64_hash, g_int64_equal, NULL, media_free);
     page->stage = host->stage_new(view, &page_source);
     if (!page->stage) {
         page_free(page);
@@ -2977,6 +3783,8 @@ static const struct portal_web_object object = {
     .find = web_find,
     .find_done = web_find_done,
     .set_zoom = web_set_zoom,
+    .answer = web_answer,
+    .clipboard = web_clipboard,
 };
 
 __attribute__((visibility("default"))) const struct portal_web_object *

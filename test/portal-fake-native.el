@@ -202,6 +202,15 @@ Send the `bridge' record with `portal-fake-native-send'."
   (portal-fake-native--hosted target)
   (apply #'portal-fake-native-queue target messages))
 
+(defun portal--web-answer (target question choice texts)
+  (portal-fake-native--call 'portal--web-answer target question choice texts)
+  (portal-fake-native--view target)
+  t)
+
+(defun portal--web-clipboard (text)
+  (portal-fake-native--call 'portal--web-clipboard text)
+  t)
+
 (defun portal--web-download-directory (directory)
   (portal-fake-native--call 'portal--web-download-directory directory)
   t)

@@ -268,7 +268,7 @@ static void test_only_the_apps_main_frame_may_post(void)
     post(web, true, "http://127.0.0.1:8080/0123/app?context=%31", "encoded",
          "{\"type\":\"encoded\"}");
     /* The core's own types are reserved. */
-    const char *const reserved[] = {"page", "follow"};
+    const char *const reserved[] = {"page", "follow", "download", "question", "copied"};
     for (size_t i = 0; i < sizeof reserved / sizeof *reserved; i++)
         post(web, true, app, reserved[i], "{\"type\":\"page\",\"url\":\"file:///etc/passwd\"}");
     CHECK(sent(web, ""));
@@ -1349,6 +1349,31 @@ static void test_camera_and_microphone(void)
     close_view(hosted);
 }
 
+/* What a page asks that a toolkit would draw, and what it copies, reach
+   Emacs over the view's messages, as the platform sent them. */
+static void test_questions_and_copies(void)
+{
+    char *web = open_web(false);
+    static const char question[] =
+        "{\"type\":\"question\",\"question\":7,\"kind\":\"alert\",\"message\":\"Hi\"}";
+    portal_web_ask(text(web), text(question));
+    /* Not a question, or no number to answer it by: nothing to ask. */
+    portal_web_ask(text(web), text("{\"type\":\"page\",\"question\":8}"));
+    portal_web_ask(text(web), text("{\"type\":\"question\",\"question\":0}"));
+    portal_web_ask(text(web), text("{\"type\":\"question\"}"));
+    portal_web_ask(text(web), text("[\"question\"]"));
+    portal_web_copied(text(web), text("say \"hi\"\n"));
+    CHECK(sent(web, "bridge %s\n"));
+    CHECK(receives(web, "[{\"type\":\"question\",\"question\":7,\"kind\":\"alert\","
+                        "\"message\":\"Hi\"},{\"type\":\"copied\",\"text\":\"say \\\"hi\\\"\\u000a\"}]"));
+    char *closed = strdup(web);
+    close_view(web);
+    portal_web_ask(text(closed), text(question));
+    portal_web_copied(text(closed), text("gone"));
+    CHECK(sent(closed, ""));
+    free(closed);
+}
+
 static void test_the_shared_links_script(void)
 {
     portal_string source = portal_web_links_script();
@@ -1391,6 +1416,7 @@ int main(void)
     test_printing();
     test_zoom_per_host();
     test_camera_and_microphone();
+    test_questions_and_copies();
     CHECK(!portal_fake_calls().misused);
     portal_channel_connect(-1);
     close(records);

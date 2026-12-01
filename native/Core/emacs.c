@@ -327,6 +327,9 @@ STRINGS(web_receive, portal_web_views_receive(a[0], result, error))
 STRINGS(web_go, portal_web_views_go(a[0], a[1], error))
 STRINGS(web_download_directory, portal_web_views_download_directory(a[0], error))
 STRINGS(web_find_done, portal_web_views_find_done(a[0], error))
+#ifdef PORTAL_WEB_TOOLKIT
+STRINGS(web_clipboard, portal_web_clipboard(a[0], error))
+#endif
 STRINGS(terminal_themes, portal_terminals_themes(result, error))
 #ifdef PORTAL_TERMINAL_ENGINE
 STRINGS(terminal_engine, portal_terminal_engine(result, error))
@@ -778,6 +781,41 @@ LISP_FUNCTION(Fweb_zoom)
     return result;
 }
 
+#ifdef PORTAL_WEB_TOOLKIT
+LISP_FUNCTION(Fweb_answer)
+{
+    portal_text target = {0}, error = {0};
+    emacs_value result = NULL;
+    uint64_t question;
+    ptrdiff_t count = env->is_not_nil(env, args[3]) ? env->vec_size(env, args[3]) : 0;
+    if (!returning(env))
+        return NULL;
+    portal_text *texts = calloc((size_t) count + 1, sizeof *texts);
+    portal_string *borrowed = calloc((size_t) count + 1, sizeof *borrowed);
+    bool read = texts && borrowed;
+    if (!read)
+        out_of_memory(env);
+    read = read && read_text(env, args[0], &target) && read_natural(env, args[1], &question);
+    int64_t choice = read ? env->extract_integer(env, args[2]) : 0;
+    read = read && returning(env);
+    for (ptrdiff_t i = 0; read && i < count; i++) {
+        read = read_text(env, env->vec_get(env, args[3], i), &texts[i]);
+        borrowed[i] = borrow(texts[i]);
+    }
+    if (read)
+        result = done(env,
+                      portal_web_views_answer(borrow(target), question, choice, borrowed,
+                                              (size_t) count, &error),
+                      &error);
+    for (ptrdiff_t i = 0; texts && i < count; i++)
+        free(texts[i].data);
+    free(texts);
+    free(borrowed);
+    free(target.data);
+    return result;
+}
+#endif
+
 LISP_FUNCTION(Fterminal_paste)
 {
     portal_text target = {0}, text = {0}, error = {0};
@@ -986,6 +1024,13 @@ static const struct export {
      "Show every web view in APPEARANCE, \"light\" or \"dark\"; nil follows the system's."},
     {"portal--web-opacity", 1, 1, Fweb_opacity, NULL,
      "Show the pages' background at OPACITY, from 0 to 1, in every web view opened with one."},
+#ifdef PORTAL_WEB_TOOLKIT
+    {"portal--web-answer", 4, 4, Fweb_answer, NULL,
+     "Answer QUESTION of web view TARGET's page with CHOICE, an index or -1 for dismissed, "
+     "and TEXTS, a vector of strings or nil."},
+    {"portal--web-clipboard", 1, 1, STRINGS_FUNCTION(web_clipboard, RESULT_T),
+     "Say that Emacs has taken the clipboard, holding TEXT, for web views to paste."},
+#endif
     {"portal--terminal-theme", 1, 2, Fterminal_theme, NULL,
      "Apply THEME to all terminals, or THEME in light appearance and DARK in dark; "
      "nil restores system appearance defaults."},
