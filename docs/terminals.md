@@ -273,7 +273,8 @@ selects by name, where terminals of its kind show.
 
 `M-x portal-terminal-sidebar` shows `*Portal terminals*`, a narrow side window
 that lists every terminal and keeps itself current; the same command hides it.
-Each [Rex session](rex.md#sessions-and-new-terminals) has a heading, in the
+What it lists, and how, [can be your own](#making-it-your-own). By default
+each [Rex session](rex.md#sessions-and-new-terminals) has a heading, in the
 server's order, with its blocks under it in the order their buffers were made;
 Portal's own terminals follow, with no heading, in the order they were made:
 
@@ -352,7 +353,7 @@ afresh at once if anything changed meanwhile. It asks the server nothing.
 | `o` | Select it in another window | |
 | `C-o` | Show it in the window used last, staying in the sidebar | |
 | `TAB` | | Fold or unfold the session |
-| `c` | A new terminal: a block in the row's session, or one of Portal's own from a row at the root | A new block in the session |
+| `c` | A new terminal: a block in the row's session, or one of Portal's own from one of theirs | A new block in the session |
 | `g`, `q` | Draw afresh; hide the sidebar | The same |
 
 A folded session's rows are left out; its heading ends with how many blocks it has
@@ -390,6 +391,107 @@ across Emacs sessions. A `window-width` in your `display-buffer-alist` entry
 wins each time it is shown. A side window belongs to its tab: a new tab starts
 without the sidebar. Showing or hiding it changes the width of the terminals
 beside it, whose programs redraw for the new size.
+
+#### Making it your own
+
+What the sidebar lists, in what groups and order, and what a row says,
+are two functions'. Portal keeps the rest whatever they return: the window
+and its width, the columns and how a row is cut, the row in use, preview,
+folds, point on its row, and drawing afresh as terminals change.
+
+`portal-terminal-sidebar-entries-function` takes no argument and returns
+the sidebar's whole content, in order, as a list of entries. An entry is a
+terminal's buffer, a row, or a group, `(KEY HEADING . ENTRIES)`: a
+heading, with `ENTRIES`, a list of entries again, under it. So a group
+inside a group, a group with nothing in it and a terminal under no
+heading are all the one shape. `KEY` is anything but nil or a buffer,
+compared with `equal` and unique among its siblings: with the keys of the
+groups above it, it names the group from one draw to the next, for its
+fold and for point on its heading. `HEADING` is a plist: `:label`, the
+heading's text, its faces kept; `:folded`, non-nil when the group starts
+folded; `:fixed`, non-nil for a title that neither folds nor takes a
+click, as a server's heading is; and `:cut`, `start` to cut a long label
+at its start, keeping its end. `TAB` folds or opens a group by hand, and
+from then on it stays so whatever `:folded` says, until Emacs ends; until
+then it folds and opens as `:folded` says at each draw. A folded heading
+ends with how many terminals it has and the mark of the most urgent. The
+default, `portal-terminal-sidebar-default-entries`, is the list above,
+each session's key `(session . ID)` and each server's `(server . SOCKET)`.
+
+`portal-terminal-sidebar-row-function` takes a terminal's buffer and
+returns a plist of its row's parts, each a string, its faces kept, or nil:
+`:icon`, in a column as wide as the widest; `:label`; `:note`, at the
+right, left out on a row too narrow for it; `:mark`, at the right end and
+never left out; and `:detail`, a second line. The default,
+`portal-terminal-sidebar-default-row`, is the row described above: call it
+and change one part.
+
+`portal-terminal-sidebar-buffers` is the terminals of the entries, in
+order, folded or not, and `portal-terminal-next`, `-previous` and
+`-select-index` walk it. Given a list of entries, it returns theirs, as
+the example below takes the default's order; the entries function must
+not call it without one, which would call itself.
+`portal-terminal-sidebar-entry-at-point` is the buffer of the row at
+point or the key of the heading, for a command of your own bound in
+`portal-terminal-sidebar-mode-map`. On a heading of your own, `c` starts
+a terminal as on the first row under it, or one of Portal's own when
+there is none; on a heading whose key is `(session . ID)`, a block of
+that Rex session, empty or not.
+
+The sidebar is drawn afresh when Portal sees a change: a status, a
+session or block, a terminal that starts, ends or is renamed, and a
+terminal whose row the row function would now draw otherwise, or whose
+project or directory changed. For anything else your functions read, such
+as the time, call `portal-terminal-sidebar-refresh`, which draws it soon.
+A function that signals, or returns what is no entry or no row, never
+leaves the sidebar blank or breaks a timer: the sidebar says what went
+wrong where it could not draw.
+
+This groups terminals by project, with the terminals of no project under
+no heading. They keep the default's order, so a row moves only when its
+terminal's project changes, and a project's group comes where its first
+terminal would. It also puts
+on each row that has a status the time since its program reported it,
+in place of the program's name:
+
+<!-- example: sidebar-by-project -->
+```elisp
+(defun my/sidebar-by-project ()
+  "The terminals grouped by project, those of none after them."
+  (let (projects loose)
+    (dolist (buffer (portal-terminal-sidebar-buffers
+                     (portal-terminal-sidebar-default-entries)))
+      (if-let* ((root (plist-get (portal-terminal-metadata buffer) :project)))
+          (push buffer (alist-get root projects nil nil #'equal))
+        (push buffer loose)))
+    (append (mapcar (lambda (project)
+                      `(,(car project)
+                        (:label ,(propertize (file-name-nondirectory
+                                              (directory-file-name (car project)))
+                                             'face 'bold))
+                        ,@(reverse (cdr project))))
+                    (reverse projects))
+            (reverse loose))))
+
+(defun my/since (time)
+  "Return how long ago TIME was, as a few characters."
+  (let ((seconds (- (float-time) time)))
+    (cond ((< seconds 60) "now")
+          ((< seconds 3600) (format "%dm" (floor seconds 60)))
+          ((< seconds 86400) (format "%dh" (floor seconds 3600)))
+          (t (format "%dd" (floor seconds 86400))))))
+
+(defun my/sidebar-row (buffer)
+  "Portal's row for BUFFER, with the time since its program's report."
+  (let ((row (portal-terminal-sidebar-default-row buffer))
+        (time (plist-get (plist-get (portal-terminal-metadata buffer) :status) :time)))
+    (if time (plist-put row :note (my/since time)) row)))
+
+(setq portal-terminal-sidebar-entries-function #'my/sidebar-by-project
+      portal-terminal-sidebar-row-function #'my/sidebar-row)
+;; The time changes while nothing else does.
+(run-at-time 60 60 #'portal-terminal-sidebar-refresh)
+```
 
 ### Consult and Embark
 
