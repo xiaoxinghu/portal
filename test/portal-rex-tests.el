@@ -4512,11 +4512,14 @@ It has the target of a terminal view, as one shown in a window has, and no view.
         (should (equal (portal-rex-tests--sidebar-rows) '("work" "claude")))
         (let ((second (portal-rex-tests--connect two)))
           (portal-rex-tests--sidebar-drawn second)
-          ;; A socket's name is cut at its start, which they share.
+          ;; A socket's name is cut at its start, which they share, when it
+          ;; is too long, as a Mac's temporary directory makes it; Linux's
+          ;; /tmp is not.
           (should (equal (mapcar (lambda (row) (string-remove-prefix "…" row))
                                  (portal-rex-tests--sidebar-rows))
-                         (list (substring (portal-rex--named first) -27) "work" "claude"
-                               (substring (portal-rex--named second) -27) "elsewhere" "shell")))
+                         (cl-flet ((end (name) (substring name (max 0 (- (length name) 27)))))
+                           (list (end (portal-rex--named first)) "work" "claude"
+                                 (end (portal-rex--named second)) "elsewhere" "shell"))))
           ;; Server headings are not clickable, while session headings hover on their own line.
           (with-current-buffer portal-terminal-sidebar--name
             (let ((server-pos (portal-terminal-sidebar--find
