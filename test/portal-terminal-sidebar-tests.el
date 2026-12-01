@@ -139,12 +139,16 @@ STATUS holds the other keys of `:status' in `portal-terminal-metadata'."
         (should (eq (get-text-property (+ (point) 4) 'face) 'portal-terminal-sidebar-terminal))
         (should (eq (get-text-property (- (line-end-position) 1) 'face)
                     'portal-terminal-sidebar-program))
-        (should-not mode-line-format))
+        (should mode-line-format)
+        (should-not (portal-terminal-sidebar--mode-line-status))
+        (should (equal (substring-no-properties (portal-terminal-sidebar--mode-line-count)) " 2 ")))
       ;; With none, it says so.
       (kill-buffer first)
       (kill-buffer second)
       (portal-sidebar-test--settle)
-      (should (equal (portal-sidebar-test--lines) '(" No terminals"))))))
+      (should (equal (portal-sidebar-test--lines) '(" No terminals")))
+      (with-current-buffer portal-terminal-sidebar--name
+        (should (equal (substring-no-properties (portal-terminal-sidebar--mode-line-count)) " 0 "))))))
 
 (ert-deftest portal-terminal-sidebar-marks-each-state ()
   (portal-sidebar-test--environment
@@ -1098,6 +1102,165 @@ An example is the Emacs Lisp block after a line \"<!-- example: NAME -->\"."
         (dolist (timer (cl-set-difference timer-list timers))
           (when (eq (timer--function timer) #'portal-terminal-sidebar-refresh)
             (cancel-timer timer)))))))
+
+(ert-deftest portal-terminal-sidebar-mode-line-counts-statuses-and-total ()
+  (portal-sidebar-test--environment
+    (let ((blocked (portal-sidebar-test--open "one/app" "asking"))
+          (failed (portal-sidebar-test--open "one/app" "failed"))
+          (done (portal-sidebar-test--open "one/app" "done"))
+          (working (portal-sidebar-test--open "one/app" "working"))
+          (idle (portal-sidebar-test--open "one/app" "shell")))
+      (ignore idle)
+      (portal-sidebar-test--status blocked 'blocked :app "claude-code")
+      (portal-sidebar-test--status failed 'error :app "codex" :seen nil)
+      (portal-sidebar-test--status done 'done :app "claude-code" :seen t)
+      (portal-sidebar-test--status working 'working :app "claude-code")
+      (portal-terminal-sidebar)
+      (with-current-buffer portal-terminal-sidebar--name
+        (let ((status (portal-terminal-sidebar--mode-line-status))
+              (count (portal-terminal-sidebar--mode-line-count)))
+          (should (equal (substring-no-properties status) "● 1  ✗ 1  ✓ 1  ⋯ 1"))
+          (should (eq (get-text-property 0 'face status) 'portal-terminal-status-blocked))
+          (should (eq (get-text-property (string-match "✗" status) 'face status)
+                      'portal-terminal-status-error))
+          (should (eq (get-text-property (string-match "✓" status) 'face status)
+                      'portal-terminal-status-seen))
+          (should (eq (get-text-property (string-match "⋯" status) 'face status)
+                      'portal-terminal-status-working))
+          (should (eq (lookup-key (get-text-property 0 'local-map status) [mode-line mouse-1])
+                      #'portal-terminal-sidebar--click-waiting))
+          (should (string-match-p "mouse-1: next waiting terminal"
+                                  (get-text-property 0 'help-echo status)))
+          (should (equal (substring-no-properties count) " 5 "))
+          (should (eq (get-text-property 0 'face count) 'shadow))
+          (should (equal (get-text-property 0 'help-echo count) "5 terminals")))
+        ;; A mark omitted from `portal-terminal-status-marks' falls back to its word.
+        (let ((portal-terminal-status-marks '((working . "⋯"))))
+          (should (equal (substring-no-properties (portal-terminal-sidebar--mode-line-status))
+                         "blocked 1  failed 1  done 1  ⋯ 1"))))
+      ;; Once failed is seen too, its count dims to `portal-terminal-status-seen'.
+      (portal-sidebar-test--status failed 'error :app "codex" :seen t)
+      (with-current-buffer portal-terminal-sidebar--name
+        (portal-terminal-sidebar--refresh)
+        (let ((status (portal-terminal-sidebar--mode-line-status)))
+          (should (eq (get-text-property (string-match "✗" status) 'face status)
+                      'portal-terminal-status-seen))))
+      ;; With only working and idle terminals, nothing is clickable to jump to waiting.
+      (dolist (buffer (list blocked failed done))
+        (with-current-buffer buffer (setq portal-terminal--status nil)))
+      (with-current-buffer portal-terminal-sidebar--name
+        (portal-terminal-sidebar--refresh)
+        (let ((status (portal-terminal-sidebar--mode-line-status)))
+          (should (equal (substring-no-properties status) "⋯ 1"))
+          (should-not (get-text-property 0 'local-map status))
+          (should (equal (get-text-property 0 'help-echo status) "1 working"))))
+      ;; Custom `portal-terminal-sidebar-entries-function' controls what is counted,
+      ;; folded groups included.
+      (let ((portal-terminal-sidebar-entries-function
+             (lambda ()
+               `((grp (:label "Folded" :folded t) ,working ,idle)))))
+        (with-current-buffer portal-terminal-sidebar--name
+          (portal-terminal-sidebar--refresh)
+          (should (equal (substring-no-properties (portal-terminal-sidebar--mode-line-status))
+                         "⋯ 1"))
+          (should (equal (substring-no-properties (portal-terminal-sidebar--mode-line-count))
+                         " 2 ")))))))
+
+(ert-deftest portal-terminal-sidebar-mode-line-can-be-disabled ()
+  (portal-sidebar-test--environment
+    (portal-sidebar-test--open "one/app" "shell")
+    (let ((portal-terminal-sidebar-mode-line nil))
+      (portal-terminal-sidebar)
+      (with-current-buffer portal-terminal-sidebar--name
+        (should-not mode-line-format)))
+    ;; Customizing it live toggles the open sidebar's mode line.
+    (let ((orig portal-terminal-sidebar-mode-line))
+      (unwind-protect
+          (progn
+            (setopt portal-terminal-sidebar-mode-line t)
+            (with-current-buffer portal-terminal-sidebar--name
+              (should mode-line-format)
+              (should (equal (substring-no-properties (portal-terminal-sidebar--mode-line-count))
+                             " 1 ")))
+            (setopt portal-terminal-sidebar-mode-line nil)
+            (with-current-buffer portal-terminal-sidebar--name
+              (should-not mode-line-format)))
+        (setopt portal-terminal-sidebar-mode-line orig)))))
+
+(ert-deftest portal-terminal-sidebar-mode-line-click-leaves-sidebar ()
+  (portal-sidebar-test--environment
+    (let* ((file (current-buffer))
+           (main (selected-window))
+           (term (portal-sidebar-test--open "one/app" "agent"))
+           (called nil))
+      (portal-sidebar-test--status term 'blocked :app "claude-code")
+      (switch-to-buffer file)
+      (portal-terminal-sidebar-select)
+      (portal-sidebar-test--on "agent")
+      (with-current-buffer portal-terminal-sidebar--name
+        (portal-terminal-sidebar--post-command))
+      ;; Preview is active in the main window while the sidebar is selected.
+      (should (eq (window-buffer main) term))
+      (cl-letf (((symbol-function 'portal-rex-next-waiting)
+                 (lambda ()
+                   (interactive)
+                   (setq called (list (selected-window) (window-buffer main))))))
+        (portal-terminal-sidebar--click-waiting))
+      (should (equal called (list main file))))))
+
+(ert-deftest portal-terminal-sidebar-mode-line-integrates-with-doom-modeline ()
+  (portal-sidebar-test--environment
+    (let* ((term (portal-sidebar-test--open "one/app" "agent"))
+           (defined nil)
+           (set-key nil)
+           (orig-featurep (symbol-function 'featurep)))
+      (portal-sidebar-test--status term 'blocked :app "claude-code")
+      (dlet ((doom-modeline-mode t))
+        (cl-letf (((symbol-function 'featurep)
+                   (lambda (feature &optional subfeature)
+                     (or (eq feature 'doom-modeline)
+                         (funcall orig-featurep feature subfeature))))
+                  ((symbol-function 'doom-modeline)
+                   (lambda (key) (and (eq key 'portal-terminal-sidebar) defined)))
+                  ((symbol-function 'doom-modeline-def-modeline)
+                   (lambda (name lhs rhs) (setq defined (list name lhs rhs))))
+                  ((symbol-function 'doom-modeline-set-modeline)
+                   (lambda (key &optional _default)
+                     (setq set-key key)
+                     (setq mode-line-format (list "%e" key))))
+                  ((symbol-function 'doom-modeline-face)
+                   (lambda (&optional face inactive) (list :dm face inactive)))
+                  ((symbol-function 'eval)
+                   (let ((orig-eval (symbol-function 'eval)))
+                     (lambda (form &optional lexical)
+                       (if (and (eq (car-safe form) 'progn)
+                                (eq (car-safe (cadr form)) 'doom-modeline-def-segment))
+                           nil
+                         (funcall orig-eval form lexical))))))
+          (portal-terminal-sidebar)
+          (should (equal defined
+                         '(portal-terminal-sidebar
+                           (bar " " portal-terminal-sidebar-status)
+                           (portal-terminal-sidebar-count))))
+          (should (eq set-key 'portal-terminal-sidebar))
+          (with-current-buffer portal-terminal-sidebar--name
+            (should (equal mode-line-format '("%e" portal-terminal-sidebar)))
+            (let ((status (portal-terminal-sidebar--mode-line-status))
+                  (count (portal-terminal-sidebar--mode-line-count)))
+              (should (equal (get-text-property 0 'face status)
+                             '(:dm portal-terminal-status-blocked portal-terminal-status-blocked)))
+              (should (equal (get-text-property 0 'face count)
+                             '(:dm doom-modeline-buffer-minor-mode nil))))
+            ;; Turning doom-modeline-mode off restores the plain mode-line format.
+            (setq doom-modeline-mode nil)
+            (portal-terminal-sidebar--apply-mode-line)
+            (should (memq 'mode-line-format-right-align mode-line-format))
+            ;; Disabling `portal-terminal-sidebar-mode-line' hides it even when
+            ;; `doom-modeline-mode' is back on.
+            (setq doom-modeline-mode t)
+            (let ((portal-terminal-sidebar-mode-line nil))
+              (portal-terminal-sidebar--apply-mode-line)
+              (should-not mode-line-format))))))))
 
 (provide 'portal-terminal-sidebar-tests)
 ;;; portal-terminal-sidebar-tests.el ends here

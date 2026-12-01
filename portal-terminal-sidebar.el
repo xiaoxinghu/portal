@@ -160,6 +160,20 @@ Set it before Evil or this file loads; nil leaves Evil untouched."
   :type 'boolean
   :group 'portal-terminal)
 
+(defcustom portal-terminal-sidebar-mode-line t
+  "Non-nil shows a mode line at the bottom of the sidebar of terminals.
+The mode line shows the count of terminals in each status on the left
+and the total number of terminals in the sidebar on the right.  When
+`doom-modeline-mode' is active, it uses a `doom-modeline' layout with
+its `bar' segment so its height aligns with the main window's mode
+line.  Set to nil to hide the sidebar's mode line."
+  :type 'boolean
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (when (fboundp 'portal-terminal-sidebar--apply-mode-line)
+           (portal-terminal-sidebar--apply-mode-line)))
+  :group 'portal-terminal)
+
 (when (fboundp 'define-fringe-bitmap)
   (define-fringe-bitmap 'portal-terminal-sidebar-current-bar
     [224] nil nil '(center repeated)))
@@ -298,6 +312,11 @@ the group's `:folded', which says how a group not here is drawn.")
 Each is (BUFFER NAME ROW PROJECT DIRECTORY PROGRAM): its buffer's name,
 the parts of its row, nil for a terminal not listed, and its project,
 directory and program then.")
+
+(defvar-local portal-terminal-sidebar--mode-line-stats nil
+  "The status and terminal counts shown in the sidebar's mode line.
+A plist of `:total', `:blocked', `:error', `:error-unseen', `:done',
+`:done-unseen' and `:working', updated when the sidebar draws.")
 
 (defvar-local portal-terminal-sidebar--hidden nil
   "The terminals folded away when the sidebar was last drawn.
@@ -660,10 +679,13 @@ That of the narrowest window showing it, less a column at the right."
           (mapcar (lambda (buffer)
                     (cons buffer (portal-terminal-sidebar--facts buffer (cdr (assq buffer rows)))))
                   (delete-dups (append (mapcar #'car rows) (portal-terminal-buffers))))
+          portal-terminal-sidebar--mode-line-stats
+          (portal-terminal-sidebar--stats (mapcar #'car rows))
           portal-terminal-sidebar--drawn-width width
           portal-terminal-sidebar--drawn-frames frames
           portal-terminal-sidebar--drawn-at (float-time)
-          portal-terminal-sidebar--missed nil)))
+          portal-terminal-sidebar--missed nil)
+    (force-mode-line-update)))
 
 (defun portal-terminal-sidebar--facts (buffer row)
   "Return what the sidebar notes of terminal BUFFER as it draws it, ROW its row.
@@ -1234,6 +1256,156 @@ Does nothing when `portal-terminal-sidebar-evil-keys' is nil."
 (with-eval-after-load 'evil
   (portal-terminal-sidebar--setup-evil))
 
+;;; Mode line
+
+(defun portal-terminal-sidebar--stats (buffers)
+  "Return the mode line's status and total counts for terminal BUFFERS."
+  (let ((blocked 0) (err 0) (err-unseen 0)
+        (done 0) (done-unseen 0) (working 0))
+    (dolist (buffer buffers)
+      (when-let* ((status (buffer-local-value 'portal-terminal--status buffer)))
+        (pcase (plist-get status :state)
+          ('blocked (cl-incf blocked))
+          ('error (cl-incf err)
+                  (unless (plist-get status :seen) (cl-incf err-unseen)))
+          ('done (cl-incf done)
+                 (unless (plist-get status :seen) (cl-incf done-unseen)))
+          ('working (cl-incf working)))))
+    (list :total (length buffers)
+          :blocked blocked
+          :error err :error-unseen err-unseen
+          :done done :done-unseen done-unseen
+          :working working)))
+
+(defun portal-terminal-sidebar--click-waiting ()
+  "Visit the next waiting Rex block from a click on the sidebar's mode line."
+  (interactive)
+  (when-let* ((sidebar (get-buffer portal-terminal-sidebar--name)))
+    (with-current-buffer sidebar
+      (portal-terminal-sidebar--preview-restore)))
+  (when (eq (window-buffer (selected-window))
+            (get-buffer portal-terminal-sidebar--name))
+    (portal-terminal-sidebar--leave))
+  (call-interactively #'portal-rex-next-waiting))
+
+(defvar portal-terminal-sidebar--mode-line-waiting-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mode-line mouse-1] #'portal-terminal-sidebar--click-waiting)
+    map)
+  "The keymap of the sidebar mode line's waiting status counts.")
+
+(defvar doom-modeline-mode)
+(declare-function doom-modeline "doom-modeline-core" (key))
+(declare-function doom-modeline-def-modeline "doom-modeline-core" (name lhs &optional rhs))
+(declare-function doom-modeline-face "doom-modeline-core" (&optional face inactive-face))
+(declare-function doom-modeline-set-modeline "doom-modeline-core" (key &optional default))
+
+(defun portal-terminal-sidebar--doom-modeline-active-p ()
+  "Return non-nil when `doom-modeline-mode' is loaded and enabled."
+  (and (featurep 'doom-modeline) (bound-and-true-p doom-modeline-mode)))
+
+(defun portal-terminal-sidebar--mode-line-status ()
+  "Return the sidebar mode line's left segment: non-zero status counts, or nil."
+  (let* ((stats portal-terminal-sidebar--mode-line-stats)
+         (use-dm (and (portal-terminal-sidebar--doom-modeline-active-p)
+                      (fboundp 'doom-modeline-face)))
+         (blocked (or (plist-get stats :blocked) 0))
+         (err (or (plist-get stats :error) 0))
+         (err-unseen (or (plist-get stats :error-unseen) 0))
+         (done (or (plist-get stats :done) 0))
+         (done-unseen (or (plist-get stats :done-unseen) 0))
+         (working (or (plist-get stats :working) 0))
+         (items `((blocked ,blocked portal-terminal-status-blocked "blocked")
+                  (error ,err
+                         ,(if (> err-unseen 0)
+                              'portal-terminal-status-error
+                            'portal-terminal-status-seen)
+                         "failed")
+                  (done ,done
+                        ,(if (> done-unseen 0)
+                             'portal-terminal-status-done
+                           'portal-terminal-status-seen)
+                        "done")
+                  (working ,working portal-terminal-status-working "working")))
+         parts tips)
+    (dolist (item items)
+      (pcase-let ((`(,state ,count ,face ,word) item))
+        (when (> count 0)
+          (let* ((mark (alist-get state portal-terminal-status-marks))
+                 (label (if (and mark (not (string-empty-p mark)))
+                            (format "%s %d" mark count)
+                          (format "%s %d" word count)))
+                 (ml-face (if use-dm (doom-modeline-face face face) face)))
+            (push (propertize label 'face ml-face) parts)
+            (push (format "%d %s" count word) tips)))))
+    (when parts
+      (let* ((text (string-join (nreverse parts) "  "))
+             (waiting (+ blocked err done))
+             (tip (concat (string-join (nreverse tips) ", ")
+                          (when (> waiting 0)
+                            "\nmouse-1: next waiting terminal"))))
+        (if (> waiting 0)
+            (propertize text
+                        'help-echo tip
+                        'mouse-face 'mode-line-highlight
+                        'local-map portal-terminal-sidebar--mode-line-waiting-map)
+          (propertize text 'help-echo tip))))))
+
+(defun portal-terminal-sidebar--mode-line-count ()
+  "Return the sidebar mode line's right segment: the total terminal count."
+  (let* ((total (or (plist-get portal-terminal-sidebar--mode-line-stats :total) 0))
+         (face (if (and (portal-terminal-sidebar--doom-modeline-active-p)
+                        (fboundp 'doom-modeline-face))
+                   (doom-modeline-face 'doom-modeline-buffer-minor-mode)
+                 'shadow)))
+    (propertize (format " %d " total)
+                'face face
+                'help-echo (format "%d terminal%s" total (if (= total 1) "" "s")))))
+
+(defun portal-terminal-sidebar--register-doom-modeline ()
+  "Register the sidebar's segments and modeline with `doom-modeline'."
+  (unless (doom-modeline 'portal-terminal-sidebar)
+    ;; `doom-modeline-def-segment' is a macro in an optional package, so
+    ;; evaluate its forms at runtime once `doom-modeline' is loaded.
+    (eval '(progn
+             (doom-modeline-def-segment portal-terminal-sidebar-status
+               "Status counts for the Portal terminal sidebar."
+               (portal-terminal-sidebar--mode-line-status))
+             (doom-modeline-def-segment portal-terminal-sidebar-count
+               "Total terminal count for the Portal terminal sidebar."
+               (portal-terminal-sidebar--mode-line-count)))
+          t)
+    (doom-modeline-def-modeline 'portal-terminal-sidebar
+      '(bar " " portal-terminal-sidebar-status)
+      '(portal-terminal-sidebar-count))))
+
+(defun portal-terminal-sidebar--setup-mode-line ()
+  "Set `mode-line-format' in the sidebar buffer."
+  (cond
+   ((not portal-terminal-sidebar-mode-line)
+    (setq mode-line-format nil))
+   ((portal-terminal-sidebar--doom-modeline-active-p)
+    (portal-terminal-sidebar--register-doom-modeline)
+    (doom-modeline-set-modeline 'portal-terminal-sidebar))
+   (t
+    (setq mode-line-format
+          '(" "
+            (:eval (portal-terminal-sidebar--mode-line-status))
+            mode-line-format-right-align
+            (:eval (portal-terminal-sidebar--mode-line-count)))))))
+
+(defun portal-terminal-sidebar--apply-mode-line (&rest _)
+  "Update the sidebar buffer's mode line if the buffer exists."
+  (when-let* ((buffer (get-buffer portal-terminal-sidebar--name)))
+    (with-current-buffer buffer
+      (when (derived-mode-p 'portal-terminal-sidebar-mode)
+        (portal-terminal-sidebar--setup-mode-line)
+        (force-mode-line-update)))))
+
+(with-eval-after-load 'doom-modeline
+  (add-hook 'doom-modeline-mode-hook #'portal-terminal-sidebar--apply-mode-line)
+  (portal-terminal-sidebar--apply-mode-line))
+
 (define-derived-mode portal-terminal-sidebar-mode special-mode "Terminals"
   "The sidebar of terminals: a list of terminals, in groups.
 By default every terminal is listed, grouped by Rex session: each
@@ -1252,8 +1424,8 @@ afresh as the terminals change while a window shows it, and by \\[revert-buffer]
 \\{portal-terminal-sidebar-mode-map}"
   :group 'portal-terminal
   :interactive nil
-  (setq mode-line-format nil
-        truncate-lines t)
+  (setq truncate-lines t)
+  (portal-terminal-sidebar--setup-mode-line)
   (setq-local revert-buffer-function (lambda (&rest _) (portal-terminal-sidebar--refresh)))
   (add-hook 'post-command-hook #'portal-terminal-sidebar--post-command nil t)
   (add-hook 'window-size-change-functions #'portal-terminal-sidebar--resized nil t)
