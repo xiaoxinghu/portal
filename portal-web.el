@@ -1032,23 +1032,25 @@ Questions of views that have closed are dropped."
 
 (defun portal-web--ask (target message)
   "Ask the user MESSAGE, a question TARGET's page waits on, and answer the page.
-The pane showing the page is selected and Emacs takes the keyboard while
-it asks; a view that had the keyboard gets it back.  Quitting answers as
-the page's own dismissal would: Cancel, or no choice."
+The pane showing the page is selected while Emacs asks, with the keyboard,
+and the pane selected before is again after; a view that had the keyboard
+gets it back.  Quitting answers as the page's own dismissal would: Cancel,
+or no choice."
   (let* ((buffer (portal-view--target-buffer target))
          (window (portal-input--window target))
          (focused (and buffer (buffer-local-value 'portal-input--focused buffer)))
          (answer '(-1)))
     (when focused (portal-input--action "unfocus" target))
-    (when window (select-window window))
-    (unwind-protect
-        (setq answer (condition-case nil (portal-web--answer-of message)
-                       (quit '(-1))))
-      (when (fboundp 'portal--web-answer)
-        (ignore-errors
-          (portal--web-answer target (plist-get message :question) (car answer) (cdr answer))))
-      (when (and focused (buffer-live-p buffer) (eq (window-buffer) buffer))
-        (ignore-errors (portal-view-focus))))))
+    (save-selected-window
+      (when window (select-window window))
+      (unwind-protect
+          (setq answer (condition-case nil (portal-web--answer-of message)
+                         (quit '(-1))))
+        (when (fboundp 'portal--web-answer)
+          (ignore-errors
+            (portal--web-answer target (plist-get message :question) (car answer) (cdr answer))))
+        (when (and focused (buffer-live-p buffer) (eq (window-buffer) buffer))
+          (ignore-errors (portal-view-focus)))))))
 
 (defun portal-web--speaker (message)
   "Who speaks in MESSAGE's dialog: its page's host, as browsers name it."

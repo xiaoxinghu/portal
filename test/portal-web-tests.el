@@ -1554,11 +1554,20 @@ pushed onto `asked', which BODY binds."
        "{\"type\":\"question\",\"question\":5,\"kind\":\"prompt\",\"host\":\"\",\"message\":\"Name?\",\"text\":\"\"}"
        "{\"type\":\"question\",\"question\":6,\"kind\":\"leave\",\"host\":\"\",\"message\":\"x\"}"
        "{\"type\":\"question\",\"question\":7,\"kind\":\"what\"}")
-      ;; The command loop is asked to ask them, oldest first.
+      ;; The command loop is asked to ask them, oldest first, in the page's
+      ;; pane, and the pane selected before is again after.
       (should (assq 'portal-web-ask unread-command-events))
       (setq unread-command-events nil portal-fake-native-log nil)
-      (portal-web-test--answering (list ?\r t 'quit "Grace" 'quit nil)
-        (portal-web--ask-next))
+      (let ((elsewhere (split-window-right)) (panes nil))
+        (set-window-buffer elsewhere "*scratch*")
+        (select-window elsewhere)
+        (portal-web-test--answering (list t 'quit "Grace" 'quit nil)
+          (cl-letf (((symbol-function 'read-char-from-minibuffer)
+                     (lambda (prompt &rest _)
+                       (push (window-buffer) panes) (push prompt asked) ?\r)))
+            (portal-web--ask-next)))
+        (should (equal panes (list (window-buffer (portal-input--window target)))))
+        (should (eq (selected-window) elsewhere)))
       (should (equal (portal-web-test--answers)
                      `((,target 1 0 nil) (,target 2 0 nil) (,target 3 -1 nil)
                        (,target 4 0 ["Grace"]) (,target 5 -1 nil) (,target 6 -1 nil)
