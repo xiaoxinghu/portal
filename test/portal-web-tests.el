@@ -1606,6 +1606,16 @@ pushed onto `asked', which BODY binds."
       (should (equal asked '(nil)))
       (should (plist-get (portal-web-test--state target) :focused))
       (should (equal (portal-web-test--answers) `((,target 1 0 nil))))
+      ;; A question the page no longer waits on goes, unasked.
+      (portal-web-test--ask
+       target
+       "{\"type\":\"question\",\"question\":3,\"kind\":\"select\",\"items\":[]}"
+       "{\"type\":\"question\",\"question\":4,\"kind\":\"menu\",\"items\":[]}"
+       "{\"type\":\"question\",\"question\":3,\"kind\":\"withdrawn\"}")
+      (should (equal (mapcar (lambda (question) (plist-get (cdr question) :question))
+                             portal-web--questions)
+                     '(4)))
+      (setq portal-web--questions nil unread-command-events nil)
       ;; A closed view's question is dropped, unasked.
       (portal-web-test--ask
        target "{\"type\":\"question\",\"question\":2,\"kind\":\"alert\",\"host\":\"\",\"message\":\"?\"}")

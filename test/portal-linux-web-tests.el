@@ -1246,8 +1246,28 @@ quits for `quit'.  Returns the question's message."
           (should (equal (car portal-linux-web--asked) "Choose (default One): "))
           (should (equal (cadr portal-linux-web--asked) '("One" "Later: Two")))
           (portal-linux-web--wait-for target :answers (lambda (a) (member "select:two" a)))
+          ;; A menu WebKit closes, as its page goes, is not asked: and a
+          ;; context menu that a newer one replaced.
+          (portal-linux-gui--point 'move (+ x 120) (+ y 190) 'click)
+          (portal-linux-gui--wait (lambda () (assoc target portal-web--questions)))
+          (setq unread-command-events nil)
+          (portal-web-reload)
+          (portal-linux-gui--wait (lambda () (not (assoc target portal-web--questions))))
+          (portal-linux-web--wait-for target :answers #'null)
+          (portal-linux-gui--wait (lambda () (not (portal-linux-gui--get :loading target))))
+          (portal-linux-gui--point 'move (+ x 600) (+ y 500) 'click 273 'wait 100 'click 273)
+          (portal-linux-gui--wait
+           (lambda () (= 1 (seq-count (lambda (question) (equal (car question) target))
+                                      portal-web--questions))))
+          (portal-linux-gui--pause 0.3)
+          (should (= 1 (seq-count (lambda (question) (equal (car question) target))
+                                  portal-web--questions)))
+          (portal-linux-web--answer target 'quit)
           ;; Closed after the choice, the menu opens again.
           (portal-linux-gui--point 'move (+ x 120) (+ y 190) 'click)
+          (portal-linux-web--answer target "Later: Two")
+          (portal-linux-web--wait-for target :answers (lambda (a) (member "select:two" a)))
+          (portal-linux-gui--point 'move (+ x 100) (+ y 190) 'click)
           (portal-linux-web--answer target "One")
           (portal-linux-web--wait-for target :answers (lambda (a) (member "select:one" a)))
           ;; The context menu of a link copies its address to Emacs's clipboard.

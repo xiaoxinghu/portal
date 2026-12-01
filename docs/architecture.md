@@ -1013,8 +1013,10 @@ message over the view's messages (`portal_web_ask`), with what Lisp needs to
 ask it. `portal-web.el` asks it in the minibuffer and answers with
 `portal--web-answer` (`portal_web_answer`): an index, or -1 for dismissed,
 and the texts written or chosen. WebKit requires an answer to each, so a
-closing view answers what is left as dismissed, and an answer to a question
-WebKit has dropped, as when a `<select>`'s page went, is ignored. A request
+closing view answers what is left as dismissed. A question WebKit drops, a
+`<select>`'s menu its page closed or a context menu a newer one replaced,
+goes to Emacs as `withdrawn`, and Emacs forgets it unasked; an answer to it
+already on its way is ignored. A request
 for devices goes to the core's rules first on Emacs's thread, as on macOS;
 WebKit names no frame that asks, so the frame is the page's own. Only
 Linux's module has these bindings, under `PORTAL_WEB_TOOLKIT`.

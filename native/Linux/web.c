@@ -2305,13 +2305,16 @@ static void questions_dismiss(struct page *page)
 }
 
 /* WebKit closed a <select>'s menu itself, as when its page went: the
-   question needs no answer. */
+   question needs no answer, and Emacs no asking. */
+static void withdraw(struct page *page, uint64_t number);
+
 static void option_menu_closed(WebKitOptionMenu *menu, gpointer data)
 {
     struct question *question = data;
     g_signal_handlers_disconnect_by_func(menu, option_menu_closed, question);
     struct question *kept = question_take(question->page, question->number);
     if (kept) {
+        withdraw(kept->page, kept->number);
         g_object_unref(kept->menu);
         g_free(kept);
     }
@@ -2378,6 +2381,13 @@ static void ask(struct asking *asking)
 {
     put(&asking->json, "}", 1);
     on_main(ask_on_main, asking, asking_free);
+}
+
+/* Tell Emacs that PAGE no longer waits on its question NUMBER, which
+   WebKit dropped: Emacs forgets it, unasked. */
+static void withdraw(struct page *page, uint64_t number)
+{
+    ask(asking_new(page, number, "withdrawn"));
 }
 
 /* The host of PAGE's document, or NULL for one without, such as a file. */
@@ -2529,6 +2539,7 @@ static gboolean web_context_menu(WebKitWebView *web, WebKitContextMenu *menu,
         struct question *question = link->data;
         if (question->kind == QUESTION_MENU) {
             page->questions = g_list_delete_link(page->questions, link);
+            withdraw(page, question->number);
             question_answer(question, -1, NULL);
         }
         link = next;

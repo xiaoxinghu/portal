@@ -1006,10 +1006,19 @@ A fragment such as #L42 or #L42-L50 moves to line 42."
 (defvar portal-web--asking nil "The question being asked now, or nil.")
 
 (defun portal-web--question (target message)
-  "Keep MESSAGE, a question TARGET's page asks, to ask when it can be."
-  (setq portal-web--questions (nconc portal-web--questions (list (cons target message))))
-  (add-hook 'post-command-hook #'portal-web--questions-wake)
-  (portal-web--queue 'portal-web-ask))
+  "Keep MESSAGE, a question TARGET's page asks, to ask when it can be.
+A question of kind \"withdrawn\" says the page no longer waits on the
+one of its number, as when WebKit closed a <select>'s menu: it goes unasked."
+  (if (equal (plist-get message :kind) "withdrawn")
+      (setq portal-web--questions
+            (seq-remove (lambda (question)
+                          (and (equal (car question) target)
+                               (eql (plist-get (cdr question) :question)
+                                    (plist-get message :question))))
+                        portal-web--questions))
+    (setq portal-web--questions (nconc portal-web--questions (list (cons target message))))
+    (add-hook 'post-command-hook #'portal-web--questions-wake)
+    (portal-web--queue 'portal-web-ask)))
 
 (defun portal-web--askable ()
   "The oldest question that can be asked now, or nil.
