@@ -1296,7 +1296,20 @@ quits for `quit'.  Returns the question's message."
           (portal-linux-web--answer target "Paste")
           (portal-linux-web--wait-for target :field
                                       (lambda (text)
-                                        (and text (string-search "from elsewhere" text)))))))))
+                                        (and text (string-search "from elsewhere" text))))
+          ;; A clipboard cleared, or holding no text, pastes nothing, not
+          ;; the text it held before.
+          (let ((before (plist-get (portal-linux-web--seen target) :field)))
+            (dolist (clear (list (lambda () (portal-linux-terminal--set-clipboard nil))
+                                 (lambda ()
+                                   (should (eql 0 (call-process-shell-command
+                                                   "printf '\\211PNG' | wl-copy --type image/png"))))))
+              (funcall clear)
+              (portal-linux-gui--pause 0.3)
+              (portal-linux-gui--point 'click 273)
+              (portal-linux-web--answer target "Paste")
+              (portal-linux-gui--pause 0.5)
+              (should (equal (plist-get (portal-linux-web--seen target) :field) before)))))))))
 
 (ert-deftest portal-linux-gui-web-page-chooses-files-by-name ()
   :tags '(:gui)

@@ -742,14 +742,21 @@ static void portal_clipboard_class_init(PortalClipboardClass *class)
 static void portal_clipboard_init(PortalClipboard *self) { (void) self; }
 
 /* What the main thread read of the system's clipboard, for WebKit's: the
-   reading of GENERATION, waiting for WAITING answers. */
+   reading of GENERATION, waiting for WAITING answers; and whether its
+   owner named its formats, as another program does and Emacs's own
+   selection, which GTK in Emacs's process cannot read, does not. */
 struct reading {
     uint64_t generation;
     unsigned waiting;
     GBytes *text, *html;
+    bool named;
 };
 
 static uint64_t readings;
+
+/* Emacs took the clipboard last, as far as the main thread has learned:
+   a reading that finds nothing is then Emacs's own selection. */
+static bool emacs_owns;
 
 static gboolean read_on_webkit(gpointer data)
 {
@@ -804,26 +811,31 @@ static bool same_bytes(GBytes *a, GBytes *b)
    another's, and WebKit's copy no longer the clipboard's. */
 static bool still_copied(GBytes *text)
 {
-    if (copying && same_bytes(text, copying->text))
+    if (copying && text && same_bytes(text, copying->text))
         return true;
     copied_free(copying);
     copying = NULL;
     return false;
 }
 
-/* One of READING's two requests answered: once both have, unless the
+/* One of READING's three requests answered: once all have, unless the
    clipboard changed again since, WebKit's thread takes what they read.
-   Nothing read is as likely as not Emacs's own selection, which it says
-   itself (web_clipboard). */
+   No text where no owner named formats is Emacs's own selection, which
+   Emacs says itself (web_clipboard), if it took the clipboard last; else
+   the clipboard was cleared.  No text where the owner named formats is
+   another program's that pages cannot paste, as an image.  Either way a
+   page then pastes nothing, not what the clipboard held before. */
 static void reading_answered(struct reading *reading)
 {
     if (--reading->waiting)
         return;
-    if (reading->generation != readings || (!reading->text && !reading->html)
+    bool nothing = !reading->text && !reading->html;
+    if (reading->generation != readings || (nothing && !reading->named && emacs_owns)
         || still_copied(reading->text)) {
         reading_free(reading);
         return;
     }
+    emacs_owns = false;
     on_webkit(read_on_webkit, reading, reading_free);
 }
 
@@ -833,6 +845,14 @@ static void read_text(GtkClipboard *clipboard, const gchar *text, gpointer data)
     struct reading *reading = data;
     if (text)
         reading->text = g_bytes_new(text, strlen(text));
+    reading_answered(reading);
+}
+
+static void read_targets(GtkClipboard *clipboard, GdkAtom *atoms, gint count, gpointer data)
+{
+    (void) clipboard;
+    struct reading *reading = data;
+    reading->named = atoms && count > 0;
     reading_answered(reading);
 }
 
@@ -851,6 +871,7 @@ static void read_html(GtkClipboard *clipboard, GtkSelectionData *selection, gpoi
 static void web_clipboard(portal_string text)
 {
     readings++;
+    emacs_owns = true;
     struct reading *reading = g_new0(struct reading, 1);
     reading->text = g_bytes_new(text.data, text.length);
     if (still_copied(reading->text))
@@ -866,7 +887,8 @@ static void clipboard_owned(GtkClipboard *clipboard, GdkEvent *event, gpointer d
     readings++;
     struct reading *reading = g_new0(struct reading, 1);
     reading->generation = readings;
-    reading->waiting = 2;
+    reading->waiting = 3;
+    gtk_clipboard_request_targets(clipboard, read_targets, reading);
     gtk_clipboard_request_text(clipboard, read_text, reading);
     gtk_clipboard_request_contents(clipboard, gdk_atom_intern_static_string(html), read_html,
                                    reading);

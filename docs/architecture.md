@@ -1029,7 +1029,10 @@ goes to Lisp as a `copied` message, which `kill-new` puts in the kill ring
 and on the clipboard; what Emacs puts there, Lisp says with
 `portal--web-clipboard`, from `gui-backend-set-selection`; and GTK reads
 only what other programs put there, each time the clipboard's owner
-changes. WebKit keeps what a page copied, with formats beyond text, until
+changes. A reading with no text is Emacs's own selection when Emacs took
+the clipboard last and no owner named its formats; otherwise the clipboard
+was cleared or holds what a page cannot paste, such as an image, and pages
+paste nothing rather than what it held before. WebKit keeps what a page copied, with formats beyond text, until
 the clipboard holds something else.
 
 **A dead key is a browser's.** The input method composes it, and a page's
