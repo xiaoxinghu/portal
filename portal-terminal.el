@@ -291,9 +291,12 @@ is noted within about a second of starting.
 
 A terminal whose program runs elsewhere, a Rex block, has a buffer
 before its view first opens: until then, Portal knows only its name,
-project, program and status.  Its `:program' is the foreground process
-as Rex labels it, known for every block, shown or not, once the server
-has answered.
+project, directory, program and status.  Its `:program' is the
+foreground process as Rex labels it, and its `:directory' the last one
+its program reported, or until one is, the foreground process's, each
+known for every block, shown or not, once the server has answered.  Its
+`:project' is the one it was started in from Emacs, or assigned, never
+taken from its directory.
 
 Only a Rex block has a `:status', from what its program reports to Rex,
 as Claude Code does: a plist of `:state', `blocked', `error', `done' or

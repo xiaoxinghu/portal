@@ -120,7 +120,7 @@ mode clears:
 | `portal-rex-block-connection` | The connection to the block's server. It is nil in every other buffer. |
 | `portal-rex-block-id` | The block's ID, such as `"block:01a1…"`, which never changes and is never reused. |
 | `portal-rex-session-id` | The ID of the block's session. A block stays in one session for its whole life. |
-| `portal-rex-block-directory` | The block's directory on its server's machine, as [its details](#a-blocks-details) give it, or nil until a window has shown the buffer. |
+| `portal-rex-block-directory` | The block's directory on its server's machine, as [its details](#a-blocks-details) give it, or nil until the server has said where the block is, shown or not. |
 
 A session is an attribute of a buffer, as a directory is: it has no buffer of
 its own, and every grouping is yours to build from these.
@@ -508,25 +508,37 @@ way. A block made to stay after its program ends, such as one started with
 `rex run --keep-open`, keeps its buffer, and its mode line shows
 `:exited` a quarter of a second later, as a local terminal's does.
 
-Until a window first shows a block's buffer, Portal knows its program
-and none of the others: the buffer is listed by its name, project,
-program and [status](#what-a-blocks-program-is-doing), and its directory
-is the one a terminal started from Emacs started in, or unknown, with
-your home as its `default-directory`, for a block made elsewhere. The
-program is what tells an idle agent, which reports no status, from a
-shell, so Portal asks each block for it once it has a buffer, as it asks
-its status, without waiting for the answer, and again when a lost
-connection comes back; from then on the server's events keep it current,
-shown or not. Straight after connecting, a block running Claude Code is
-`claude` in the chooser and the
-[sidebar](terminals.md#the-sidebar). A server that cannot
-say leaves the program unknown until a window shows the block, and says
-nothing. When a window first shows the buffer, Portal asks the block for
-each of its details once, and follows their changes from then on,
-whether a window shows it or not; while it is shown, the program is the
-one told last, by the view or by Emacs, which hear of each change from
-the same events. Closing the view with `C-c C-k` forgets the title and
-exit until the view opens again; the directory and the program stay.
+Until a window first shows a block's buffer, Portal knows its directory
+and its program, and neither its title nor its exit: the buffer is
+listed by its name, project, directory, program and
+[status](#what-a-blocks-program-is-doing). The program is what tells an
+idle agent, which reports no status, from a shell, and the directory is
+what places a block among your projects, so Portal asks each block for
+both once it has a buffer, as it asks its status, without waiting for
+the answers, and again when a lost connection comes back; from then on
+the server's events keep them current, shown or not. The directory is
+found as for a shown block, the last one reported from this machine,
+else the foreground's, and becomes the buffer's `default-directory` when
+it exists here; until the server has said, a block made elsewhere has
+your home as its `default-directory`. Straight after connecting, a block
+running Claude Code is `claude` in the chooser and the
+[sidebar](terminals.md#the-sidebar), in the directory it was started in.
+A server that cannot say leaves either unknown until a window shows the
+block, and says nothing. When a window first shows the buffer, Portal
+asks the block for each of its details once, and follows their changes
+from then on, whether a window shows it or not; while it is shown, the
+directory and the program are the ones told last, by the view or by
+Emacs, which hear of each change from the same events. Closing the view
+with `C-c C-k` forgets the title and exit until the view opens again;
+the directory and the program stay.
+
+A block's project is not its directory's. As for any terminal, it is the
+project the block was started in from Emacs, or the one
+`portal-terminal-set-project` gave it, and moving never changes it; a
+block made elsewhere, or found again after Emacs restarts, belongs to no
+project until you give it one. A configuration that groups blocks by
+where they are can take `portal-project-root` of the `:directory`
+`portal-terminal-metadata` gives.
 
 `portal-rex-block-directory` holds the block's directory as a path on its
 server's machine. Every server Portal connects to is on this machine, so it
@@ -704,7 +716,7 @@ moment Emacs connects:
 | `portal-terminal-zoom` | Zooms the pane, as for any buffer. |
 | `portal-terminal-close` (`C-c C-k`), `portal-terminal-kill-pane`, `kill-buffer` | End the block, which kills the buffer, asking first while it may be busy, as [above](#end-a-block). |
 | `portal-terminal-close-all` | Ends every terminal whose view is open, a block shown in Emacs as `portal-terminal-close` does; blocks never shown are left alone. |
-| Embark's terminal actions | Select, rename, set the project and kill as above; Dired and copying the directory need the block's directory, known once it has been shown; "another shell" starts one of Portal's own terminals there. |
+| Embark's terminal actions | Select, rename, set the project and kill as above; Dired and copying the directory need the block's directory, known once the server has said it, shown or not; "another shell" starts one of Portal's own terminals there. |
 | `portal-terminal-toggle`, the quick terminal | Never a block's buffer: a project's quick terminal is always one of Portal's own. Toggled from a block's buffer, it goes by the project being edited, as from any other. |
 
 ## Restore the arrangement
