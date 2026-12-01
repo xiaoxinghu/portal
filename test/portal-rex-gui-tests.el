@@ -334,9 +334,12 @@ its messages: only the module's record can bring them."
              :payload (list :id "" :record '(:state "blocked" :kind "question" :app "claude-code"
                                              :msg "Clean up the task now?")
                             :reason "report"))
+            ;; The question is cut to the sidebar's width, which the platform's
+            ;; fonts and fringes decide: on Linux here it fits whole.
             (portal-rex-gui-tests--wait
-             (lambda () (equal (funcall rows)
-                               '("fake" "C shell claude-code ●" "Clean up the task no…"))))
+             (lambda () (let ((shown (funcall rows)))
+                          (and (equal (take 2 shown) '("fake" "C shell claude-code ●"))
+                               (string-prefix-p "Clean up the task no" (nth 2 shown))))))
             (should-not (get-buffer-window buffer t))
             ;; Wider by a drag's worth: redisplay records it.
             (split-window-right)

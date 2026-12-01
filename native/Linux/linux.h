@@ -114,7 +114,8 @@ struct portal_content_class {
        the core passed.  TEXT is what the input method committed for it, as
        it does for a key that types, or NULL; COMPOSING, whether the input
        method is composing.  A press the input method took for itself,
-       giving no text or composing, does not come here. */
+       giving no text or composing, does not come here, but for a dead
+       key's (DEAD_KEYS, below). */
     void (*key)(void *content, const GdkEventKey *event, const char *text, bool composing);
     /* Text the input method committed apart from any key, as when it ends
        composing, and the text it is composing, with the cursor's position
@@ -134,6 +135,12 @@ struct portal_content_class {
     /* The content's own Copy command, and its Paste of TEXT. */
     void (*copy)(void *content);
     void (*paste)(void *content, const char *text);
+    /* Whether a dead key comes to KEY as a browser's page sees one: its
+       press with no text, and the press that ends what it composes with the
+       character composed as its TEXT; the input method's preedit between
+       them does not come to PREEDIT.  Otherwise both presses are the input
+       method's, and the content gets its preedit and then its text. */
+    bool dead_keys;
 };
 
 struct portal_frame;
@@ -220,7 +227,11 @@ struct portal_view {
        being filtered, whether it was composing then (KEYING), and what it
        committed for that key (TYPED). */
     const char *cursor; /* The pointer's shape over the view, a CSS name, or NULL. */
+    GdkCursor *cursor_image; /* An image the content gave in place of a shape, or NULL. */
     bool composing;
+    /* A dead key's press began what the input method composes, for a
+       content with DEAD_KEYS. */
+    bool dead;
     enum { PORTAL_KEYING_NONE, PORTAL_KEYING_PLAIN, PORTAL_KEYING_COMPOSING } keying;
     GString *typed;
 
@@ -366,6 +377,12 @@ bool portal_linux_input_translate(const GdkEventKey *event, GdkModifierType stat
 /* Show the pointer over VIEW as NAME, a cursor's CSS name in static memory,
    or as its parent's for NULL. */
 void portal_linux_input_cursor(struct portal_view *view, const char *name);
+/* Show the pointer over VIEW as an image of WIDTH by HEIGHT device pixels,
+   PIXELS in rows of STRIDE bytes of premultiplied ARGB8888 in the CPU's
+   order, with its hot spot HOTSPOT_X, HOTSPOT_Y pixels from its top left;
+   or return false, changing nothing, for an image it cannot be. */
+bool portal_linux_input_cursor_image(struct portal_view *view, GBytes *pixels, int width,
+                                     int height, int stride, int hotspot_x, int hotspot_y);
 
 /* backend.c, terminal.c and pattern.c. */
 

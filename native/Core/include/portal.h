@@ -272,6 +272,29 @@ bool portal_web_set_zoom(portal_view *web, double factor, portal_text *error);
    panel, whether or not WEB is attached.  That printing finishes after this
    call returns: report it with portal_web_printed and FILE. */
 bool portal_web_print(portal_view *web, const portal_string *file, portal_text *error);
+#ifdef PORTAL_WEB_TOOLKIT
+/* What a toolkit gives a web view, where the platform's web engine has
+   none and Emacs is its toolkit: only Linux's backend, with WPE WebKit.
+   The bindings offer these as portal--web-answer and portal--web-clipboard
+   only where PORTAL_WEB_TOOLKIT is defined, as the Linux module's build
+   does.
+
+   Answer QUESTION, which WEB's page asked Emacs with portal_web_ask:
+   CHOICE is the index of the choice the user made, the first button or an
+   item of a menu, or -1 for a question dismissed, and TEXTS, COUNT of them,
+   what the user wrote or chose besides, as a prompt's text or the files
+   chosen.  A question the page no longer waits on, as when it has gone to
+   another page, takes no answer, and that is no failure. */
+bool portal_web_answer(portal_view *web, uint64_t question, int64_t choice,
+                       const portal_string *texts, size_t count, portal_text *error);
+/* Emacs has taken the clipboard, which holds *TEXT: pages paste *TEXT from
+   now on, until the clipboard changes again; or, for a null TEXT, Emacs no
+   longer owns it, and pages paste what it holds now.  Emacs serves its own
+   selection to other programs, but the toolkit's clipboard in its own
+   process cannot read it, so Emacs says what it holds, and when it stops
+   holding it. */
+bool portal_web_clipboard(const portal_string *text, portal_text *error);
+#endif
 
 /* Terminal views.  The core implements the terminal Lisp functions with
    these primitives, each on one terminal, and keeps Portal's rules: it checks
@@ -892,6 +915,21 @@ portal_permission portal_web_media(portal_string target, portal_string origin,
    counts for nothing. */
 void portal_web_media_granted(portal_string target, portal_string origin, portal_string frame,
                               unsigned devices);
+/* The page in TARGET asks the user something that a toolkit would draw,
+   and waits for the answer: a dialog of its script, a <select>'s menu, its
+   context menu, files to choose, or the use of a device.  Where the
+   platform's engine draws none of these, Emacs asks instead.  JSON is the
+   question, an object of the platform's whose "type" is "question", with
+   the "question" the platform will be answered for with
+   portal_web_answer and what Lisp needs to ask it (portal-web.el).  The
+   core queues it for Emacs over TARGET's messages, unless the view is gone
+   or JSON is no such object. */
+void portal_web_ask(portal_string target, portal_string json);
+/* The page in TARGET copied TEXT, where the platform's clipboard in Emacs's
+   process is not Emacs's: the core tells Emacs with a "copied" message
+   over TARGET's messages, and Emacs puts TEXT in its kill ring and on the
+   clipboard. */
+void portal_web_copied(portal_string target, portal_string text);
 /* The browser script that every platform's hosted web views share.  The
    core owns its source, embedded when it is compiled from
    native/Core/scripts, so a platform needs no files at run time and no app

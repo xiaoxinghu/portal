@@ -1505,5 +1505,191 @@ address bar's selection and completion run as they do for a person."
         (ert-info ((buffer-string))
           (should (eq status 0)))))))
 
+;;; Questions a page asks, which Linux's module sends where WPE WebKit draws
+;;; no dialog or menu.
+
+(defun portal-web-test--ask (target &rest questions)
+  "Have TARGET's page ask QUESTIONS, JSON objects, as the module does."
+  (apply #'portal-fake-native-queue target questions)
+  (with-current-buffer "*scratch*"
+    (portal-fake-native-send (format "bridge %s\n" target))))
+
+(defmacro portal-web-test--answering (replies &rest body)
+  "Run BODY with each minibuffer reader returning the next of REPLIES.
+`quit' quits instead.  Each prompt, and the choices of a completion, is
+pushed onto `asked', which BODY binds."
+  (declare (indent 1))
+  `(let ((replies ,replies))
+     (cl-letf* ((reply (lambda (prompt &rest _)
+                         (push prompt asked)
+                         (let ((next (pop replies)))
+                           (if (eq next 'quit) (signal 'quit nil) next))))
+                ((symbol-function 'y-or-n-p) reply)
+                ((symbol-function 'read-string)
+                 (lambda (prompt &optional initial &rest _)
+                   (push initial asked)
+                   (funcall reply prompt)))
+                ((symbol-function 'read-char-from-minibuffer) reply)
+                ((symbol-function 'read-file-name) reply)
+                ((symbol-function 'completing-read)
+                 (lambda (prompt collection &rest _)
+                   (push (all-completions "" collection) asked)
+                   (funcall reply prompt))))
+       ,@body)))
+
+(defun portal-web-test--answers ()
+  "The answers given since the log was cleared, as (TARGET QUESTION CHOICE TEXTS)."
+  (portal-fake-native-calls 'portal--web-answer))
+
+(ert-deftest portal-web-asks-a-page-s-dialogs-in-the-minibuffer ()
+  (portal-web-test--environment
+    (portal-open-url "https://example.com/")
+    (let ((target (portal-view-target)) asked)
+      (portal-web-test--ask
+       target
+       "{\"type\":\"question\",\"question\":1,\"kind\":\"alert\",\"host\":\"example.com\",\"message\":\"Hi\"}"
+       "{\"type\":\"question\",\"question\":2,\"kind\":\"confirm\",\"host\":\"\",\"message\":\"Sure?\"}"
+       "{\"type\":\"question\",\"question\":3,\"kind\":\"confirm\",\"host\":\"\",\"message\":\"Sure?\"}"
+       "{\"type\":\"question\",\"question\":4,\"kind\":\"prompt\",\"host\":\"\",\"message\":\"Name?\",\"text\":\"Ada\"}"
+       "{\"type\":\"question\",\"question\":5,\"kind\":\"prompt\",\"host\":\"\",\"message\":\"Name?\",\"text\":\"\"}"
+       "{\"type\":\"question\",\"question\":6,\"kind\":\"leave\",\"host\":\"\",\"message\":\"x\"}"
+       "{\"type\":\"question\",\"question\":7,\"kind\":\"what\"}")
+      ;; The command loop is asked to ask them, oldest first, in the page's
+      ;; pane, and the pane selected before is again after.
+      (should (assq 'portal-web-ask unread-command-events))
+      (setq unread-command-events nil portal-fake-native-log nil)
+      (let ((elsewhere (split-window-right)) (panes nil))
+        (set-window-buffer elsewhere "*scratch*")
+        (select-window elsewhere)
+        (portal-web-test--answering (list t 'quit "Grace" 'quit nil)
+          (cl-letf (((symbol-function 'read-char-from-minibuffer)
+                     (lambda (prompt &rest _)
+                       (push (window-buffer) panes) (push prompt asked) ?\r)))
+            (portal-web--ask-next)))
+        (should (equal panes (list (window-buffer (portal-input--window target)))))
+        (should (eq (selected-window) elsewhere)))
+      (should (equal (portal-web-test--answers)
+                     `((,target 1 0 nil) (,target 2 0 nil) (,target 3 -1 nil)
+                       (,target 4 0 ["Grace"]) (,target 5 -1 nil) (,target 6 -1 nil)
+                       (,target 7 -1 nil))))
+      (should (equal (reverse asked)
+                     '("example.com says: Hi (RET) " "This page says: Sure? "
+                       "This page says: Sure? " "Ada" "This page says: Name? "
+                       "" "This page says: Name? "
+                       "Leave this page? Changes you made may not be saved. ")))
+      (should-not portal-web--questions))))
+
+(ert-deftest portal-web-asks-a-page-s-questions-once-shown-and-one-at-a-time ()
+  (portal-web-test--environment
+    (portal-open-url "https://example.com/")
+    (let ((target (portal-view-target)) (page (current-buffer)) asked)
+      (portal-input-focus)
+      (should (plist-get (portal-web-test--state target) :focused))
+      (portal-web-test--ask
+       target "{\"type\":\"question\",\"question\":1,\"kind\":\"confirm\",\"host\":\"\",\"message\":\"?\"}")
+      (setq unread-command-events nil portal-fake-native-log nil)
+      ;; Hidden, the page waits; a question being asked holds the next.
+      (switch-to-buffer "*scratch*")
+      (should-not (portal-web--askable))
+      (switch-to-buffer page)
+      (let ((portal-web--asking t)) (should-not (portal-web--askable)))
+      ;; A command that shows the page asks it.
+      (portal-web--questions-wake)
+      (should (assq 'portal-web-ask unread-command-events))
+      (setq unread-command-events nil)
+      ;; Emacs has the keyboard while it asks, and the view after.
+      (portal-web-test--answering
+          (list (lambda () (plist-get (portal-web-test--state target) :focused)))
+        (cl-letf (((symbol-function 'y-or-n-p)
+                   (lambda (&rest _) (push (plist-get (portal-web-test--state target) :focused) asked) t)))
+          (portal-web--ask-next)))
+      (should (equal asked '(nil)))
+      (should (plist-get (portal-web-test--state target) :focused))
+      (should (equal (portal-web-test--answers) `((,target 1 0 nil))))
+      ;; A question the page no longer waits on goes, unasked.
+      (portal-web-test--ask
+       target
+       "{\"type\":\"question\",\"question\":3,\"kind\":\"select\",\"items\":[]}"
+       "{\"type\":\"question\",\"question\":4,\"kind\":\"menu\",\"items\":[]}"
+       "{\"type\":\"question\",\"question\":3,\"kind\":\"withdrawn\"}")
+      (should (equal (mapcar (lambda (question) (plist-get (cdr question) :question))
+                             portal-web--questions)
+                     '(4)))
+      (setq portal-web--questions nil unread-command-events nil)
+      ;; A closed view's question is dropped, unasked.
+      (portal-web-test--ask
+       target "{\"type\":\"question\",\"question\":2,\"kind\":\"alert\",\"host\":\"\",\"message\":\"?\"}")
+      (kill-buffer page)
+      (should-not (portal-web--askable))
+      (should-not portal-web--questions)
+      (portal-web--questions-wake)
+      (should-not (memq #'portal-web--questions-wake post-command-hook)))))
+
+(ert-deftest portal-web-chooses-from-a-page-s-menus-files-and-devices ()
+  (portal-web-test--environment
+    (portal-open-url "https://example.com/")
+    (let ((target (portal-view-target)) asked)
+      (portal-web-test--ask
+       target
+       ;; A <select>: a group names its options, the disabled are left out,
+       ;; the selected is the default, and a choice is its item's index.
+       (concat "{\"type\":\"question\",\"question\":1,\"kind\":\"select\",\"items\":["
+               "{\"label\":\"One\",\"enabled\":true,\"group\":false,\"grouped\":false,\"selected\":false},"
+               "{\"label\":\"Later\",\"enabled\":true,\"group\":true,\"grouped\":false,\"selected\":false},"
+               "{\"label\":\"Two\",\"enabled\":true,\"group\":false,\"grouped\":true,\"selected\":true},"
+               "{\"label\":\"Three\",\"enabled\":false,\"group\":false,\"grouped\":true,\"selected\":false},"
+               "{\"label\":\"One\",\"enabled\":true,\"group\":false,\"grouped\":false,\"selected\":false},"
+               ;; A label like the one made for a duplicate, and an underscore,
+               ;; which only a context menu's labels use for mnemonics.
+               "{\"label\":\"One <5>\",\"enabled\":true,\"group\":false,\"grouped\":false,\"selected\":false},"
+               "{\"label\":\"production_db\",\"enabled\":true,\"group\":false,\"grouped\":false,\"selected\":false}]}")
+       ;; A context menu: mnemonics are gone, a checked item says so.
+       (concat "{\"type\":\"question\",\"question\":2,\"kind\":\"menu\",\"items\":["
+               "{\"label\":\"_Back\",\"enabled\":false},{\"label\":\"Copy __Link\",\"enabled\":true},"
+               "{\"label\":\"Show _Controls\",\"enabled\":true,\"checked\":true}]}")
+       "{\"type\":\"question\",\"question\":3,\"kind\":\"menu\",\"items\":[]}"
+       "{\"type\":\"question\",\"question\":4,\"kind\":\"files\",\"multiple\":true,\"types\":[],\"selected\":[]}"
+       "{\"type\":\"question\",\"question\":5,\"kind\":\"files\",\"multiple\":false,\"types\":[],\"selected\":[]}"
+       "{\"type\":\"question\",\"question\":6,\"kind\":\"media\",\"host\":\"example.com\",\"origin\":\"https://example.com\",\"camera\":true,\"microphone\":false}"
+       "{\"type\":\"question\",\"question\":7,\"kind\":\"media\",\"host\":\"\",\"origin\":\"file://\",\"camera\":true,\"microphone\":true}")
+      (setq unread-command-events nil portal-fake-native-log nil)
+      (portal-web-test--answering
+          (list "Later: Two" "Copy _Link"
+                "/tmp/a" "/tmp/b" "/tmp/a" "/tmp/"
+                "/tmp/"
+                t nil)
+        (portal-web--ask-next))
+      (should (equal (portal-web-test--answers)
+                     `((,target 1 2 nil) (,target 2 1 nil) (,target 3 -1 nil)
+                       (,target 4 0 ["/tmp/a" "/tmp/b"]) (,target 5 -1 nil)
+                       (,target 6 0 nil) (,target 7 -1 nil))))
+      (should (equal (reverse asked)
+                     '(("One" "Later: Two" "One <5>" "One <5> <6>" "production_db")
+                       "Choose (default Later: Two): "
+                       ("Copy _Link" "Show Controls ✓") "Page: "
+                       "Choose a file (several may be): " "Add a file (1 chosen; RET ends): "
+                       "Add a file (2 chosen; RET ends): " "Add a file (2 chosen; RET ends): "
+                       "Choose a file: "
+                       "Allow “example.com” to use your camera? It may use it again until Emacs quits. "
+                       "Allow this page to use your camera and microphone? It may use it again until Emacs quits. "))))))
+
+(ert-deftest portal-web-copies-a-page-s-text-to-the-kill-ring-and-shares-emacs-s ()
+  (portal-web-test--environment
+    (let ((kill-ring nil) (kill-ring-yank-pointer nil) (interprogram-cut-function nil))
+      (portal-open-url "https://example.com/")
+      (let ((target (portal-view-target)))
+        (portal-web-test--ask target "{\"type\":\"copied\",\"text\":\"from the page\"}")
+        (should (equal (car kill-ring) "from the page"))
+        ;; What Emacs puts on the clipboard, pages paste.
+        (setq portal-fake-native-log nil)
+        (portal-web--share-clipboard #("killed" 0 6 (face bold)))
+        (should (equal (portal-fake-native-calls 'portal--web-clipboard) '(("killed"))))
+        (should-not (get-text-property 0 'face (caar (portal-fake-native-calls 'portal--web-clipboard))))
+        ;; Losing the clipboard, as when another program clears it, says so.
+        (setq portal-fake-native-log nil)
+        (run-hook-with-args 'pgtk-lost-selection-functions 'PRIMARY)
+        (run-hook-with-args 'pgtk-lost-selection-functions 'CLIPBOARD)
+        (should (equal (portal-fake-native-calls 'portal--web-clipboard) '((nil))))))))
+
 (provide 'portal-web-tests)
 ;;; portal-web-tests.el ends here

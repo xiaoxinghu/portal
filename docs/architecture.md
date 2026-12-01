@@ -1001,7 +1001,51 @@ and its core keeps the committed URL.
 press counting for double clicks. A wheel's notch is one of WebKit's steps,
 as WebKit's own Wayland seat counts it; a touchpad's or pointing stick's
 scroll is in pixels, precise, as GDK's source device for the event says.
-The pointer's shape is the page's, by its CSS name.
+The pointer's shape is the page's, by its CSS name, or its own image,
+which WebKit gives in device pixels and GDK shows at the frame's scale.
+
+**What a toolkit would draw, Emacs asks.** WPE WebKit draws no dialog, menu
+or file chooser: it emits a signal, which the host may answer later. A
+script's dialog, a `<select>`'s menu, the context menu, a file chooser and a
+request for a camera or microphone are each a question, kept on WebKit's
+thread until it is answered, numbered, and sent to Emacs as a `question`
+message over the view's messages (`portal_web_ask`), with what Lisp needs to
+ask it. `portal-web.el` asks it in the minibuffer and answers with
+`portal--web-answer` (`portal_web_answer`): an index, or -1 for dismissed,
+and the texts written or chosen. WebKit requires an answer to each, so a
+closing view answers what is left as dismissed. A question WebKit drops, a
+`<select>`'s menu its page closed or a context menu a newer one replaced,
+goes to Emacs as `withdrawn`, and Emacs forgets it unasked; an answer to it
+already on its way is ignored. A request
+for devices goes to the core's rules first on Emacs's thread, as on macOS;
+WebKit names no frame that asks, so the frame is the page's own. Only
+Linux's module has these bindings, under `PORTAL_WEB_TOOLKIT`.
+
+**The clipboard is Emacs's.** WebKit reads a clipboard on its own thread and
+at once; GTK's answers on Emacs's thread, later. So WebKit's clipboard
+(`PortalClipboard`) reads what Emacs's thread last learned it holds. In
+Emacs's own process neither side sees the other: GTK cannot read what
+Emacs's pgtk selection holds, and Emacs, once it has owned the clipboard,
+answers with its own value after GTK has taken it. So what a page copies
+goes to Lisp as a `copied` message, which `kill-new` puts in the kill ring
+and on the clipboard; what Emacs puts there, Lisp says with
+`portal--web-clipboard`, from `gui-backend-set-selection`, and when it loses
+the clipboard, from `pgtk-lost-selection-functions`; and GTK reads
+only what other programs put there, each time the clipboard's owner
+changes. A reading with no text is Emacs's own selection when Emacs took
+the clipboard last and no owner named its formats; otherwise the clipboard
+was cleared or holds what a page cannot paste, such as an image, and pages
+paste nothing rather than what it held before. WebKit keeps what a page copied, with formats beyond text, until
+the clipboard holds something else.
+
+**A dead key is a browser's.** The input method composes it, and a page's
+content asks for both presses as keys (`dead_keys`): the dead key's with no
+text, which WebKit names `Dead`, and the press that ends it with the
+character composed, given to WebKit as that character's keyval, so the page
+sees `é` and not `e`. The preedit between them goes nowhere: WebKit makes
+an `Unidentified` keydown of anything an input method does apart from a key.
+WPE's own keymap is left as it is: a key's `code` comes from its keycode
+and its `key` from GDK's keyval, both right on a layout other than US.
 
 **What the core is asked, and what the page is told.** WPE WebKit lets
 Portal answer a navigation, a response, a download's file and a request

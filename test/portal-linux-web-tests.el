@@ -142,8 +142,10 @@ view's target once the page has loaded and shows."
 
 (defun portal-linux-web--wait-for (target key predicate)
   "Wait for PREDICATE to hold of what the page in TARGET saw of KEY."
-  (portal-linux-gui--wait
-   (lambda () (funcall predicate (plist-get (portal-linux-web--seen target) key)))))
+  (let (seen)
+    (ert-info ((lambda () (format "The page saw: %S" seen)))
+      (portal-linux-gui--wait
+       (lambda () (funcall predicate (plist-get (setq seen (portal-linux-web--seen target)) key)))))))
 
 (defun portal-linux-web--processes (name)
   "The processes called NAME that descend from this Emacs."
@@ -999,28 +1001,16 @@ made.onclick = () => {
 
 (ert-deftest portal-linux-gui-web-page-says-what-linux-lacks ()
   :tags '(:gui)
-  "Printing fails, saying so; a page's camera and microphone are refused,
-there being no question to ask on Linux yet; a message for a page that
-cannot receive it fails as it is sent."
+  "Printing fails, saying so; a message for a page that cannot receive it
+fails as it is sent.  A page's camera and microphone are asked about:
+`portal-linux-gui-web-page-asks-for-the-camera-and-microphone'."
   (portal-linux-web--with
     (let ((target (portal-linux-web--open
-                   (portal-linux-web--file
-                    "media.html"
-                    "<!doctype html><title>asking</title><script>
-if (!navigator.mediaDevices) document.title = 'no media';
-else navigator.mediaDevices.getUserMedia({audio: true})
-  .then(() => { document.title = 'granted'; }, (error) => { document.title = error.name; });
-</script>"))))
+                   (portal-linux-web--file "lacks.html" "<!doctype html><title>lacks</title>"))))
       (should (string-match-p "cannot print a page on Linux: WPE WebKit"
                               (cadr (should-error (portal--web-print target nil)))))
       (should (string-match-p "cannot print a page on Linux"
                               (cadr (should-error (portal--web-print target "/tmp/page.pdf")))))
-      (portal-linux-gui--wait
-       (lambda () (not (member (portal-linux-gui--get :title target) '(nil "asking")))))
-      (let ((title (portal-linux-gui--get :title target)))
-        (when (equal title "no media")
-          (ert-skip "This WPE WebKit has no getUserMedia"))
-        (should (equal title "NotAllowedError")))
       (should (string-match-p "not a hosted app"
                               (cadr (should-error (portal--web-send target "{}"))))))))
 
@@ -1064,6 +1054,411 @@ the drawing saved over the bridge."
             (set-buffer-modified-p nil)
             (kill-buffer document)))
         (portal-stop-server)))))
+
+
+;;; What a toolkit would draw
+
+(defconst portal-linux-web--asking-page
+  "<!doctype html><meta charset=utf-8><title>{}</title>
+<style>
+html,body{margin:0;background:#f98128;font-size:30px}
+#field{position:fixed;left:40px;top:40px;width:400px;height:60px;font-size:30px}
+#choice{position:fixed;left:40px;top:160px;width:300px;height:60px;font-size:30px}
+#link{position:fixed;left:40px;top:280px;font-size:40px}
+#own{position:fixed;left:500px;top:160px;width:200px;height:200px;background:#0a0;
+     cursor:url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGElEQVR4nGNgYPj/nzI8asCoAaMGDBMDADKm/hDlteSrAAAAAElFTkSuQmCC) 3 5, auto}
+#files{position:fixed;left:-1000px}
+</style>
+<input id=field spellcheck=false value=\"Copy me\">
+<select id=choice><option value=one>One</option>
+<optgroup label=Later><option value=two>Two</option><option value=three disabled>Three</option>
+</optgroup></select>
+<a id=link href=\"linked.html\">A link</a><div id=own></div>
+<input id=files type=file multiple>
+<script>
+const state = {answers: [], keys: []};
+const say = (answer) => state.answers.push(answer);
+choice.addEventListener('change', () => say('select:' + choice.value));
+files.addEventListener('change', () => say('files:' + [...files.files].map(f => f.name).join(',')));
+files.addEventListener('cancel', () => say('files:cancelled'));
+addEventListener('mousedown', () => { state.clicks = (state.clicks || 0) + 1; });
+addEventListener('keydown', async (event) => {
+  state.keys.push(event.key + ' ' + event.code);
+  state.keys = state.keys.slice(-20);
+  if (document.activeElement === field) return;
+  switch (event.key) {
+  case 'a': alert('Hello,\\nthere'); say('alert'); break;
+  case 'c': say('confirm:' + confirm('Sure?')); break;
+  case 'p': say('prompt:' + prompt('Name?', 'Ada')); break;
+  case 'f': files.click(); break;
+  case 'l':
+    addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'Unsaved'; });
+    say('leaving');
+    break;
+  case 'm':
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({audio: true, video: true});
+      stream.getTracks().forEach((track) => track.stop());
+      say('media:granted');
+    } catch (error) { say('media:' + error.name); }
+    break;
+  case 'y': field.select(); say('copy:' + document.execCommand('copy')); field.blur(); break;
+  }
+});
+setInterval(() => {
+  Object.assign(state, {field: field.value, focus: document.activeElement.id});
+  document.title = JSON.stringify(state);
+}, 100);
+</script>"
+  "A page that asks what a toolkit would draw, as its keys and clicks say.")
+
+(defvar portal-linux-web--asked nil
+  "What the questions answered by `portal-linux-web--answer' asked, newest first:
+each prompt, and for a choice the choices offered after it.")
+
+(defun portal-linux-web--answer (target &rest replies)
+  "Wait for the page in TARGET to ask a question, and answer it with REPLIES.
+Each minibuffer function the question calls returns the next reply, or
+quits for `quit'.  Returns the question's message."
+  (let (seen)
+    (ert-info ((lambda () (format "Asked nothing; the page saw %S" seen)))
+      (portal-linux-gui--wait (lambda ()
+                                (setq seen (portal-linux-web--seen target))
+                                (assoc target portal-web--questions)))))
+  (setq unread-command-events
+        (seq-remove (lambda (event) (eq (car-safe event) 'portal-web-ask))
+                    unread-command-events))
+  (let ((message (cdr (assoc target portal-web--questions)))
+        (reply (lambda (prompt &rest _)
+                 (push prompt portal-linux-web--asked)
+                 (let ((next (pop replies)))
+                   (if (eq next 'quit) (signal 'quit nil) next)))))
+    (cl-letf (((symbol-function 'y-or-n-p) reply)
+              ((symbol-function 'read-string) reply)
+              ((symbol-function 'read-char-from-minibuffer) reply)
+              ((symbol-function 'read-file-name) reply)
+              ((symbol-function 'completing-read)
+               (lambda (prompt collection &rest _)
+                 (push (all-completions "" collection) portal-linux-web--asked)
+                 (funcall reply prompt))))
+      (portal-web--ask-next))
+    message))
+
+(defun portal-linux-web--answers (target)
+  "What the page in TARGET said of its questions' answers, oldest first."
+  (plist-get (portal-linux-web--seen target) :answers))
+
+(defun portal-linux-web--open-asking ()
+  "Open the asking page and give it the keyboard, its field not focused."
+  (let ((target (portal-linux-web--open
+                 (portal-linux-web--file "asking.html" portal-linux-web--asking-page))))
+    (portal-linux-gui--wait (lambda () (portal-linux-web--seen target)))
+    (portal-linux-web--focus target)
+    target))
+
+(ert-deftest portal-linux-gui-web-page-asks-its-dialogs-in-the-minibuffer ()
+  :tags '(:gui)
+  (let ((step "opening the page"))
+   (ert-info ((lambda () (format "At: %s" step)))
+  (portal-linux-web--with
+    (let* ((target (portal-linux-web--open-asking))
+           (box (portal-linux-gui--box (selected-window)))
+           (scale (portal-linux-gui--scale))
+           (portal-linux-web--asked nil))
+      (setq step "An alert waits for RET, and says who speaks.")
+      (portal-linux-gui--type "a")
+      (should (equal (plist-get (portal-linux-web--answer target ?\r) :kind) "alert"))
+      (should (equal (car portal-linux-web--asked) "This page says: Hello,\nthere (RET) "))
+      (portal-linux-web--wait-for target :answers (lambda (answers) (member "alert" answers)))
+      (setq step "Confirm is y or n, and quitting is Cancel.")
+      (portal-linux-gui--type "c")
+      (portal-linux-web--answer target t)
+      (portal-linux-web--wait-for target :answers (lambda (a) (member "confirm:true" a)))
+      (portal-linux-gui--type "c")
+      (portal-linux-web--answer target 'quit)
+      (portal-linux-web--wait-for target :answers (lambda (a) (member "confirm:false" a)))
+      (setq step "A prompt's text, or null when quit.")
+      (portal-linux-gui--type "p")
+      (should (equal (plist-get (portal-linux-web--answer target "Grace") :text) "Ada"))
+      (portal-linux-web--wait-for target :answers (lambda (a) (member "prompt:Grace" a)))
+      (portal-linux-gui--type "p")
+      (portal-linux-web--answer target 'quit)
+      (portal-linux-web--wait-for target :answers (lambda (a) (member "prompt:null" a)))
+      (setq step "Asked in the minibuffer itself, typed into, its default editable; and")
+      ;; the view gets the keyboard back.
+      (portal-linux-gui--type "p")
+      (ert-info ("The real prompt")
+        (portal-linux-gui--wait (lambda () (assoc target portal-web--questions))))
+      (start-process "portal-linux-web-type" nil "sh" "-c"
+                     "sleep 0.5; wtype ' Lovelace'; wtype -k Return")
+      (portal-web--ask-next)
+      (portal-linux-web--wait-for target :answers (lambda (a) (member "prompt:Ada Lovelace" a)))
+      (ert-info ("The view's keyboard back")
+        (portal-linux-gui--wait (lambda () (portal-linux-gui--get :focused target))))
+      (setq step "Leaving a page that asks first: staying keeps it, leaving reloads it.")
+      ;; WebKit asks only once the page has been clicked: keys do not count.
+      (portal-linux-gui--type "l")
+      (portal-linux-web--wait-for target :answers (lambda (a) (member "leaving" a)))
+      (pcase-let ((`(,left ,top . ,_) box))
+        (portal-linux-gui--point 'move (+ (/ left scale) 300) (+ (/ top scale) 400)
+                                 'move (+ (/ left scale) 600) (+ (/ top scale) 500) 'click))
+      (portal-linux-web--wait-for target :clicks (lambda (clicks) (and clicks (> clicks 0))))
+      (portal-web-reload)
+      (should (equal (plist-get (portal-linux-web--answer target nil) :kind) "leave"))
+      (portal-linux-gui--pause 0.5)
+      (should (member "leaving" (portal-linux-web--answers target)))
+      (portal-web-reload)
+      (portal-linux-web--answer target t)
+      (portal-linux-web--wait-for target :answers (lambda (a) (null a)))
+      (should-not portal-web--questions))))))
+
+(ert-deftest portal-linux-gui-web-page-asks-only-once-shown ()
+  :tags '(:gui)
+  (portal-linux-web--with
+    (let* ((target (portal-linux-web--open-asking))
+           (page (current-buffer)))
+      (portal-linux-gui--type "a")
+      (portal-linux-gui--wait (lambda () (assoc target portal-web--questions)))
+      ;; Hidden, the page's question waits.
+      (switch-to-buffer (get-buffer-create "*scratch*"))
+      (should-not (portal-web--askable))
+      (switch-to-buffer page)
+      (should (portal-web--askable))
+      ;; Closing the page drops its question, answered as the view goes.
+      (kill-buffer page)
+      (should-not (portal-web--askable))
+      (should-not portal-web--questions))))
+
+(ert-deftest portal-linux-gui-web-page-chooses-from-its-menus ()
+  :tags '(:gui)
+  (portal-linux-web--with
+    (let* ((target (portal-linux-web--open-asking))
+           (window (selected-window))
+           (scale (portal-linux-gui--scale))
+           (linked (portal-linux-web--file "linked.html" "<title>Linked</title>"))
+           (portal-linux-web--asked nil))
+      (pcase-let ((`(,left ,top . ,_) (portal-linux-gui--box window)))
+        (let ((x (/ left scale)) (y (/ top scale)))
+          ;; A <select>'s menu: its options in order, a group's under its
+          ;; label, the disabled left out, the selected the default.
+          (portal-linux-gui--point 'move (+ x 100) (+ y 190) 'click)
+          (let ((message (portal-linux-web--answer target "Later: Two")))
+            (should (equal (plist-get message :kind) "select")))
+          (should (equal (car portal-linux-web--asked) "Choose (default One): "))
+          (should (equal (cadr portal-linux-web--asked) '("One" "Later: Two")))
+          (portal-linux-web--wait-for target :answers (lambda (a) (member "select:two" a)))
+          ;; A menu WebKit closes, as its page goes, is not asked: and a
+          ;; context menu that a newer one replaced.
+          (portal-linux-gui--point 'move (+ x 120) (+ y 190) 'click)
+          (portal-linux-gui--wait (lambda () (assoc target portal-web--questions)))
+          (setq unread-command-events nil)
+          (portal-web-reload)
+          (portal-linux-gui--wait (lambda () (not (assoc target portal-web--questions))))
+          (portal-linux-web--wait-for target :answers #'null)
+          (portal-linux-gui--wait (lambda () (not (portal-linux-gui--get :loading target))))
+          (portal-linux-gui--point 'move (+ x 600) (+ y 500) 'click 273 'wait 100 'click 273)
+          (portal-linux-gui--wait
+           (lambda () (= 1 (seq-count (lambda (question) (equal (car question) target))
+                                      portal-web--questions))))
+          (portal-linux-gui--pause 0.3)
+          (should (= 1 (seq-count (lambda (question) (equal (car question) target))
+                                  portal-web--questions)))
+          (portal-linux-web--answer target 'quit)
+          ;; Closed after the choice, the menu opens again.
+          (portal-linux-gui--point 'move (+ x 120) (+ y 190) 'click)
+          (portal-linux-web--answer target "Later: Two")
+          (portal-linux-web--wait-for target :answers (lambda (a) (member "select:two" a)))
+          (portal-linux-gui--point 'move (+ x 100) (+ y 190) 'click)
+          (portal-linux-web--answer target "One")
+          (portal-linux-web--wait-for target :answers (lambda (a) (member "select:one" a)))
+;; The context menu of a link copies its address to Emacs's
+          ;; clipboard, and downloads it where Emacs says; it opens no new
+          ;; window, whose web process WebKit would make its own.
+          (gui-set-selection 'CLIPBOARD "before")
+          (portal-linux-gui--point 'move (+ x 60) (+ y 300) 'click 273)
+          (portal-linux-web--answer target "Copy Link")
+          (should (member "Copy Link" (cadr portal-linux-web--asked)))
+          (should-not (member "Open Link in New Window" (cadr portal-linux-web--asked)))
+          (should-not (member "Inspect Element" (cadr portal-linux-web--asked)))
+          (portal-linux-gui--wait
+           (lambda () (equal (gui-get-selection 'CLIPBOARD 'UTF8_STRING) linked)))
+          (let ((directory (make-temp-file "portal-linux-web-downloads-" t)))
+            (unwind-protect
+                (progn
+                  (portal--web-download-directory directory)
+                  (portal-linux-gui--point 'click 273)
+                  (portal-linux-web--answer target "Download Linked File")
+                  (portal-linux-gui--wait
+                   (lambda () (file-exists-p (expand-file-name "linked.html" directory)))))
+              (portal--web-download-directory
+               (expand-file-name portal-web-download-directory))
+              (delete-directory directory t)))
+          ;; Quitting a menu chooses nothing; a later one is asked.
+          (portal-linux-gui--point 'move (+ x 600) (+ y 500) 'click 273)
+          (portal-linux-web--answer target 'quit)
+          (should (member "Reload" (cadr portal-linux-web--asked)))
+          (portal-linux-gui--point 'click 273)
+          (portal-linux-web--answer target "Reload")
+          (portal-linux-web--wait-for target :answers (lambda (a) (null a))))))))
+
+(ert-deftest portal-linux-gui-web-page-shares-emacs-clipboard ()
+  :tags '(:gui)
+  (portal-linux-web--with
+    (let ((target (portal-linux-web--open-asking))
+          (window (selected-window))
+          (scale (portal-linux-gui--scale)))
+      ;; What the page copies is Emacs's to yank, and other programs'.
+      (portal-linux-gui--type "y")
+      (portal-linux-web--wait-for target :answers (lambda (a) (member "copy:true" a)))
+      (portal-linux-gui--wait (lambda () (equal (car kill-ring) "Copy me")))
+      (should (string-prefix-p "Copy me" (portal-linux-terminal--clipboard)))
+      ;; What Emacs killed is the page's to paste, by its context menu.
+      (gui-set-selection 'CLIPBOARD "from Emacs")
+      (portal-linux-gui--pause 0.3)
+      (pcase-let ((`(,left ,top . ,_) (portal-linux-gui--box window)))
+        (let ((x (/ left scale)) (y (/ top scale)))
+          (portal-linux-gui--point 'move (+ x 100) (+ y 70) 'click)
+          (portal-linux-web--wait-for target :focus (lambda (focus) (equal focus "field")))
+          (portal-linux-gui--point 'click 273)
+          (portal-linux-web--answer target "Paste")
+          (portal-linux-web--wait-for target :field
+                                      (lambda (text) (and text (string-search "from Emacs" text))))
+          ;; Another program's, too.
+          (portal-linux-terminal--set-clipboard "from elsewhere")
+          (portal-linux-gui--pause 0.3)
+          (portal-linux-gui--point 'click 273)
+          (portal-linux-web--answer target "Paste")
+          (portal-linux-web--wait-for target :field
+                                      (lambda (text)
+                                        (and text (string-search "from elsewhere" text))))
+          ;; A clipboard cleared, or holding no text, pastes nothing, not
+          ;; the text it held before: cleared after Emacs's text too.
+          (let ((before (plist-get (portal-linux-web--seen target) :field)))
+            (dolist (clear (list (lambda () (portal-linux-terminal--set-clipboard nil))
+                                 (lambda ()
+                                   (gui-set-selection 'CLIPBOARD "from Emacs again")
+                                   (portal-linux-gui--pause 0.3)
+                                   (portal-linux-terminal--set-clipboard nil)
+                                   ;; Emacs hears it lost the clipboard when it
+                                   ;; next reads its events, later while busy.
+                                   (portal-linux-gui--wait
+                                    (lambda () (not (gui-backend-selection-owner-p 'CLIPBOARD)))))
+                                 (lambda ()
+                                   (should (eql 0 (call-process-shell-command
+                                                   "printf '\\211PNG' | wl-copy --type image/png"))))))
+              (funcall clear)
+              (portal-linux-gui--pause 0.3)
+              (portal-linux-gui--point 'click 273)
+              (portal-linux-web--answer target "Paste")
+              (portal-linux-gui--pause 0.5)
+              (should (equal (plist-get (portal-linux-web--seen target) :field) before)))))))))
+
+(ert-deftest portal-linux-gui-web-page-chooses-files-by-name ()
+  :tags '(:gui)
+  (portal-linux-web--with
+    (let ((target (portal-linux-web--open-asking))
+          (one (expand-file-name "one.txt" portal-linux-web--directory))
+          (two (expand-file-name "two.txt" portal-linux-web--directory))
+          (portal-linux-web--asked nil))
+      (dolist (file (list one two)) (with-temp-file file (insert "text")))
+      ;; Several files, until a directory ends them; the same one once.
+      (portal-linux-gui--type "f")
+      (should (eq (plist-get (portal-linux-web--answer target one two one
+                                                       portal-linux-web--directory)
+                             :multiple)
+                  t))
+      (portal-linux-web--wait-for target :answers
+                                  (lambda (a) (member "files:one.txt,two.txt" a)))
+      ;; None chosen is a cancel.
+      (portal-linux-gui--type "f")
+      (portal-linux-web--answer target 'quit)
+      (portal-linux-web--wait-for target :answers (lambda (a) (member "files:cancelled" a))))))
+
+(ert-deftest portal-linux-gui-web-page-asks-for-the-camera-and-microphone ()
+  :tags '(:gui)
+  "The core's rules decide on a page's devices, and the user when they ask.
+The page has WebKit's stand-ins for the devices, as linux-gui.sh asks."
+  (skip-unless (getenv "PORTAL_TEST_WEB_MOCK_CAPTURE"))
+  (portal-linux-web--with
+    (let ((target (portal-linux-web--open-asking))
+          (portal-linux-web--asked nil))
+      (portal-linux-gui--type "m")
+      (let ((message (portal-linux-web--answer target nil)))
+        (should (equal (plist-get message :kind) "media"))
+        (should (eq (plist-get message :camera) t))
+        (should (eq (plist-get message :microphone) t)))
+      (should (equal (car portal-linux-web--asked)
+                     "Allow this page to use your camera and microphone? It may use it again until Emacs quits. "))
+      (portal-linux-web--wait-for target :answers (lambda (a) (member "media:NotAllowedError" a)))
+      (portal-linux-gui--type "m")
+      (portal-linux-web--answer target t)
+      (portal-linux-web--wait-for target :answers (lambda (a) (member "media:granted" a)))
+      ;; Granted, the page is not asked again until Emacs quits.
+      (portal-linux-gui--type "m")
+      (portal-linux-web--wait-for target :answers
+                                  (lambda (a) (= 2 (cl-count "media:granted" a :test #'equal))))
+      (should-not portal-web--questions))))
+
+(ert-deftest portal-linux-gui-web-page-shows-its-own-cursor ()
+  :tags '(:gui)
+  "A page's CSS cursor image is the pointer over it.
+Where WPE WebKit gives the image no pixels, as 2.54's release build does,
+reading them inside an assertion it compiles away, the pointer keeps its
+shape: that is all this WebKit lets the test see."
+  (portal-linux-web--with
+    (let ((target (portal-linux-web--open-asking))
+          (window (selected-window))
+          (scale (portal-linux-gui--scale)))
+      (pcase-let ((`(,left ,top . ,_) (portal-linux-gui--box window)))
+        (let ((x (/ left scale)) (y (/ top scale)))
+          (portal-linux-gui--point 'move (+ x 600) (+ y 260) 'move (+ x 610) (+ y 270))
+          (portal-linux-gui--wait
+           (lambda () (or (equal (portal-linux-gui--get :cursor target) "image")
+                          (> (portal-linux-gui--get :empty_cursors target) 0))))
+          (unless (equal (portal-linux-gui--get :cursor target) "image")
+            (should-not (portal-linux-gui--get :cursor target)))
+          ;; Off it, a named shape again.
+          (portal-linux-gui--point 'move (+ x 100) (+ y 70))
+          (portal-linux-gui--wait
+           (lambda () (equal (portal-linux-gui--get :cursor target) "text"))))))))
+
+(ert-deftest portal-linux-gui-web-page-sees-keys-as-a-browser-does ()
+  :tags '(:gui)
+  (portal-linux-web--with
+    (let ((target (portal-linux-web--open-asking))
+          (layout (lambda (name)
+                    (should (equal (string-trim
+                                    (with-output-to-string
+                                      (call-process "hyprctl" nil standard-output nil "eval"
+                                                    (format "hl.config({input = {kb_layout = '%s'}})"
+                                                            name))))
+                                   "ok")))))
+      (portal-linux-gui--point 'move 0 0)
+      ;; A dead key is Dead, and the key after it the character composed.
+      (portal-linux-gui--type "-k" "dead_acute" "-k" "e")
+      ;; wtype's own keymap makes the code: only the key is the layout's.
+      (portal-linux-web--wait-for target :keys
+                                  (lambda (keys)
+                                    (seq-some (lambda (key) (string-prefix-p "é " key)) keys)))
+      (should (seq-some (lambda (key) (string-prefix-p "Dead " key))
+                        (plist-get (portal-linux-web--seen target) :keys)))
+      ;; A key's code is where it is, and its key what the layout makes it:
+      ;; WPE's own keymap plays no part.  Typed by the compositor, as a
+      ;; keyboard would, on a German layout.
+      (unwind-protect
+          (progn
+            (funcall layout "de")
+            (dolist (key '("z" "odiaeresis"))
+              (should (equal (string-trim
+                              (with-output-to-string
+                                (call-process "hyprctl" nil standard-output nil "eval"
+                                              (format "hl.dispatch(hl.dsp.send_shortcut({mods = '', key = '%s', window = 'activewindow'}))"
+                                                      key))))
+                             "ok")))
+            (portal-linux-web--wait-for target :keys (lambda (keys) (member "z KeyY" keys)))
+            (portal-linux-web--wait-for target :keys
+                                        (lambda (keys) (member "ö Semicolon" keys))))
+        (funcall layout "us")))))
 
 ;;; Memory frames
 

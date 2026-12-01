@@ -660,6 +660,20 @@ page would open in the browser goes to the file `PORTAL_TEST_BROWSER`
 names, which `linux-gui.sh` sets, and no browser opens. They need
 `portal-web.so` and WPE WebKit, and skip without them.
 
+A second page asks what a toolkit would draw, each answered through
+`portal-web.el` with the minibuffer's readers standing in for the user,
+and once typed into the minibuffer itself: an alert, a confirm, a prompt
+and leaving the page; a `<select>`'s menu and the context menus of a link
+and of the page; files to choose; the camera and microphone, from WebKit's
+stand-ins for them, which `linux-gui.sh` asks for with
+`PORTAL_TEST_WEB_MOCK_CAPTURE`; a question that waits while its page is
+hidden. And what the page copies in the kill ring and on the clipboard as
+`wl-paste` reads it, and what Emacs and `wl-copy` put there pasted by the
+page; its own cursor image; a dead key as `Dead` and the character; and a
+key's `code` and `key` on a German layout, which the test's Hyprland sets
+and types with as a keyboard does, since `wtype` brings a keymap of its
+own.
+
 `linux-follow.sh` is the check that a view is never out of place.
 [A fresh Emacs](../test/portal-linux-follow.el) changes a view's pane, one
 command every 0.4 s: splits, a pane made larger, one pane again, its buffer

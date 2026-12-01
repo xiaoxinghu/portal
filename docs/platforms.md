@@ -89,8 +89,9 @@ WPE WebKit's, which the system provides, WPE WebKit 2.0 with its
 WPEPlatform API, and the web commands work as on macOS, but for what WPE
 WebKit lacks: printing fails, saying so; finding counts the matches but
 cannot say which is selected; the appearance is every page's, the one set
-last; a page's camera and microphone are refused, and its menus, dialogs
-and file choosing are not drawn yet. A build with web views also makes
+last. A page's dialogs, menus, file choosers and requests for devices
+Emacs asks in the minibuffer ([on Linux](web-views.md#what-a-page-asks-on-linux)).
+A build with web views also makes
 the app host, which serves hosted apps such as Markdown previews and
 drawings, and so needs Bun. Without WPE WebKit, or with a build made
 without its development files, Portal loads and terminals work, a web view
