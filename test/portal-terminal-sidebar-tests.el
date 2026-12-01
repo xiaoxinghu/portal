@@ -1014,7 +1014,12 @@ as `face-font' gives it; a character not in it has no font."
       (switch-to-buffer file)
       (portal-terminal-sidebar)
       (should (equal (portal-sidebar-test--lines) '(" No terminals")))
-      ;; A program the entries choose by starts in a terminal they left out.
+      ;; A program the entries choose by starts in a terminal they left
+      ;; out, after one of the same name they do not choose.
+      (portal-fake-native-report (buffer-local-value 'portal-view--target agent)
+                                 :program "/usr/bin/claude")
+      (portal-sidebar-test--settle)
+      (should (equal (portal-sidebar-test--lines) '(" No terminals")))
       (portal-fake-native-report (buffer-local-value 'portal-view--target agent)
                                  :program "/opt/bin/claude")
       (portal-sidebar-test--settle)

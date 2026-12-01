@@ -672,7 +672,7 @@ a face of the row's too, draws the sidebar afresh.  The program is noted
 for a terminal the entries left out, which they may list by it."
   (with-current-buffer buffer
     (list (buffer-name) row portal-terminal--project portal-terminal--directory
-          (portal-terminal-sidebar--program buffer))))
+          portal-terminal--program)))
 
 (defun portal-terminal-sidebar--find (item)
   "Return where ITEM's lines start in the sidebar, or nil."
