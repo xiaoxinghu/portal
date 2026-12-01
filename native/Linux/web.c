@@ -340,6 +340,8 @@ struct page {
     unsigned *family;
     /* The main thread's copies, for describe. */
     double zoom_shown, opacity_shown;
+    /* Image cursors WebKit gave no pixels for. */
+    atomic_ullong empty_cursors;
 };
 
 static void finding_anew(struct page *page, bool lost);
@@ -586,7 +588,16 @@ static void view_set_cursor_from_bytes(WPEView *view, GBytes *bytes, guint width
                                        guint stride, guint hotspot_x, guint hotspot_y)
 {
     struct page *page = PORTAL_WPE_VIEW(view)->page;
-    if (!page || width > 512 || height > 512)
+    if (!page)
+        return;
+    /* WPE WebKit 2.54's release build gives every image cursor no pixels:
+       the call that reads them is inside an assertion, which it compiles
+       away (ViewPlatform::setCursor), fixed in WebKit since. */
+    if (!width || !height || !g_bytes_get_size(bytes)) {
+        atomic_fetch_add(&page->empty_cursors, 1);
+        return;
+    }
+    if (width > 512 || height > 512)
         return;
     struct pointer_image *image = g_new(struct pointer_image, 1);
     *image = (struct pointer_image) {page->serial, g_bytes_ref(bytes), (int) width, (int) height,
@@ -3394,17 +3405,19 @@ static void page_offer(void *content, const GdkEventKey *event)
 static void page_describe(void *content, struct json *description)
 {
     struct page *page = content;
-    char facts[256];
+    char facts[384];
     int length = snprintf(facts, sizeof facts,
                           "\"loading\":%s,\"rendered\":%llu,\"memory_frames\":%llu,"
                           "\"offering\":%s,\"unshowable\":%s,\"terminated\":%s,"
-                          "\"keys_by_time\":%s,\"dark\":%s,\"zoom\":%d,\"backing\":%s,",
+                          "\"keys_by_time\":%s,\"dark\":%s,\"zoom\":%d,\"backing\":%s,"
+                          "\"empty_cursors\":%llu,",
                           page->loading ? "true" : "false", atomic_load(&page->rendered),
                           atomic_load(&page->memory_frames), page->offering ? "true" : "false",
                           atomic_load(&page->unshowable) ? "true" : "false",
                           page->terminated ? "true" : "false", page->calibrated ? "true" : "false",
                           webkit.dark ? "true" : "false", (int) (page->zoom_shown * 100 + 0.5),
-                          page->opacity_shown < 1 ? "false" : "true");
+                          page->opacity_shown < 1 ? "false" : "true",
+                          atomic_load(&page->empty_cursors));
     put(description, facts, (size_t) length);
     host->stage_describe(page->stage, description);
     const struct {
