@@ -4261,10 +4261,10 @@ It has the target of a terminal view, as one shown in a window has, and no view.
             ;; The sessions in the server's order, an empty one too, each
             ;; with its blocks in the order they were made; Portal's own
             ;; terminals after, at the root.
-            (should (equal (portal-terminal-sidebar-tree)
-                           `(((,connection ("session:a" "workspace" ,ai ,shell)
-                                           ("session:b" "portal" ,page)
-                                           ("session:c" "obento")))
+            (should (equal (funcall portal-terminal-sidebar-entries-function)
+                           `(((session . "session:a") (:label "workspace") ,ai ,shell)
+                             ((session . "session:b") (:label "portal") ,page)
+                             ((session . "session:c") (:label "obento"))
                              ,own)))
             (should (equal (portal-terminal-sidebar-buffers) (list ai shell page own)))
             (portal-rex-tests--sidebar

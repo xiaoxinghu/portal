@@ -118,7 +118,7 @@ STATUS holds the other keys of `:status' in `portal-terminal-metadata'."
       (switch-to-buffer file)
       (portal-terminal-toggle)
       (portal-terminal-quick-dismiss)
-      (should (equal (portal-terminal-sidebar-tree) (list nil first second)))
+      (should (equal (funcall portal-terminal-sidebar-entries-function) (list first second)))
       (should (equal (portal-terminal-sidebar-buffers) (list first second)))
       (portal-terminal-sidebar)
       ;; No Rex connection: no heading, the terminals in the order they
@@ -839,6 +839,265 @@ as `face-font' gives it; a character not in it has no font."
         (should (eq (selected-window) main))
         (should (eq (window-buffer main) second))
         (ignore first)))))
+;;; A sidebar of one's own
+
+(ert-deftest portal-terminal-sidebar-draws-the-entries-and-rows-given ()
+  (portal-sidebar-test--environment
+    (let* ((file (current-buffer))
+           (main (selected-window))
+           (a (portal-sidebar-test--open "one/app" "a"))
+           (b (portal-sidebar-test--open "one/app" "b"))
+           (c (portal-sidebar-test--open "two/app" "c"))
+           (d (portal-sidebar-test--open "two/app" "d"))
+           (before nil)
+           (portal-terminal-sidebar-entries-function
+            (lambda ()
+              `(,@before
+                (agents (:label "Agents" :folded t) ,d ,b)
+                (work (:label ,(propertize "Work" 'face 'bold))
+                      (inner (:label "Inner") ,a)
+                      (empty (:label "Empty")))
+                ,c)))
+           (portal-terminal-sidebar-row-function
+            (lambda (buffer)
+              (list :icon "**" :label (upcase (portal-terminal-sidebar--label buffer))
+                    :note "note" :mark "!"
+                    :detail (and (eq buffer a) "second line")))))
+      (switch-to-buffer file)
+      (portal-terminal-sidebar)
+      ;; The groups and rows the functions return: one starting folded,
+      ;; with its count; a nested group and an empty one; a terminal under
+      ;; no heading.  Each row's parts in their places, the icon column
+      ;; as wide as the widest icon.
+      (should (equal (portal-sidebar-test--rows)
+                     '("Agents 2" "Work" "Inner" "** A note !" "second line" "Empty" "** C note !")))
+      (let ((lines (portal-sidebar-test--lines)))
+        (should (string-prefix-p "   Inner" (nth 2 lines)))
+        (should (string-prefix-p "    **  A" (nth 3 lines)))
+        (should (string-prefix-p "        second" (nth 4 lines)))
+        (should (string-prefix-p " **  C" (nth 6 lines))))
+      (with-current-buffer portal-terminal-sidebar--name
+        (goto-char (point-min))
+        (forward-line 1)
+        (should (eq (get-text-property (1+ (point)) 'face) 'bold)))
+      ;; The walk is the functions' order, folded or not.
+      (should (equal (portal-terminal-sidebar-buffers) (list d b a c)))
+      (switch-to-buffer d)
+      (portal-terminal-next)
+      (should (eq (current-buffer) b))
+      (portal-terminal-next)
+      (should (eq (current-buffer) a))
+      (portal-terminal-previous)
+      (portal-terminal-previous)
+      (portal-terminal-previous)
+      (should (eq (current-buffer) c))
+      ;; What is at point: a group's key, a terminal's buffer, or nothing.
+      (with-current-buffer portal-terminal-sidebar--name
+        (portal-sidebar-test--on "Work")
+        (should (eq (portal-terminal-sidebar-entry-at-point) 'work))
+        (portal-sidebar-test--on "**  A")
+        (should (eq (portal-terminal-sidebar-entry-at-point) a))
+        (goto-char (point-max))
+        (should-not (portal-terminal-sidebar-entry-at-point)))
+      (should-not (portal-terminal-sidebar-entry-at-point))
+      ;; TAB opens the group that starts folded, and it stays open through
+      ;; a draw though its heading still says folded.
+      (portal-sidebar-test--on "Agents")
+      (with-current-buffer portal-terminal-sidebar--name
+        (call-interactively (keymap-lookup portal-terminal-sidebar-mode-map "TAB"))
+        (revert-buffer))
+      (should (equal (seq-take (portal-sidebar-test--rows) 3) '("Agents" "** D note !" "** B note !")))
+      ;; Point stays on its row across a draw that moves it.
+      (portal-sidebar-test--on "**  A")
+      (setq before `((new (:label "New"))))
+      (portal-terminal-sidebar-refresh)
+      (portal-sidebar-test--settle)
+      (should (equal (car (portal-sidebar-test--rows)) "New"))
+      (with-current-buffer portal-terminal-sidebar--name
+        (should (eq (get-text-property (window-point (portal-sidebar-test--window))
+                                       'portal-terminal-sidebar-item)
+                    a)))
+      ;; A nested group folds by its path; the terminal in use, folded
+      ;; away, marks the heading that hides it.
+      (portal-sidebar-test--on "Work")
+      (with-current-buffer portal-terminal-sidebar--name
+        (call-interactively (keymap-lookup portal-terminal-sidebar-mode-map "TAB")))
+      (should (equal (portal-sidebar-test--rows)
+                     '("New" "Agents" "** D note !" "** B note !" "Work 1" "** C note !")))
+      (with-current-buffer portal-terminal-sidebar--name
+        (should (equal (cdr (assoc '(work) portal-terminal-sidebar--folded)) 'folded))
+        (should-not (assoc '(work inner) portal-terminal-sidebar--folded)))
+      (select-window main)
+      (switch-to-buffer a)
+      (run-hook-with-args 'window-buffer-change-functions (selected-frame))
+      (with-current-buffer portal-terminal-sidebar--name
+        (should (eq (get-text-property (overlay-start portal-terminal-sidebar--overlay)
+                                       'portal-terminal-sidebar-item)
+                    'work)))
+      ;; c on a heading of the entries' own starts a terminal as on its
+      ;; first row: here one of Portal's own.
+      (switch-to-buffer file)
+      (portal-terminal-sidebar-select)
+      (portal-sidebar-test--on "Agents")
+      (let ((terminals (portal-terminal-buffers)))
+        (call-interactively (keymap-lookup portal-terminal-sidebar-mode-map "c"))
+        (should (eq (selected-window) main))
+        (should (= (length (portal-terminal-buffers)) (1+ (length terminals))))
+        (should-not (memq (window-buffer main) terminals))))))
+
+(ert-deftest portal-terminal-sidebar-says-what-it-could-not-draw ()
+  (portal-sidebar-test--environment
+    (let* ((file (current-buffer))
+           (a (portal-sidebar-test--open "one/app" "a"))
+           (b (portal-sidebar-test--open "two/app" "b"))
+           (other (get-buffer-create "x"))
+           (entries nil)
+           (portal-terminal-sidebar-entries-function (lambda () (funcall entries)))
+           (portal-terminal-sidebar-row-function
+            (lambda (buffer)
+              (cond ((eq buffer b) (error "No row"))
+                    (t (portal-terminal-sidebar-default-row buffer))))))
+      (switch-to-buffer file)
+      ;; What is no entry is said in its place; the rest is drawn.  A row
+      ;; whose function signals has its label, and what went wrong under it.
+      (setq entries (lambda () `(42 ,a (g (:label "G") ,other ,b) (g (:label "Again")) (h "H"))))
+      (portal-terminal-sidebar)
+      (should (equal (portal-sidebar-test--rows)
+                     '("Not an entry: 42" "a" "G" "Not a terminal: x" "b"
+                       "Row function: No row" "Another group with the key g"
+                       "Not an entry: (h \"H\")")))
+      (should (equal (portal-terminal-sidebar-buffers) (list a b)))
+      (with-current-buffer portal-terminal-sidebar--name
+        (goto-char (point-min))
+        (should (eq (get-text-property (1+ (point)) 'face) 'error))
+        (should-not (portal-terminal-sidebar-entry-at-point)))
+      ;; A row function that gives what is no row.
+      (let ((portal-terminal-sidebar-row-function (lambda (_buffer) '(:label 7))))
+        (with-current-buffer portal-terminal-sidebar--name (revert-buffer))
+        (should (member "Row function: :label is…" (portal-sidebar-test--rows)))
+        (should (equal (plist-get (portal-terminal-sidebar--row a) :detail)
+                       "Row function: :label is not a string: 7")))
+      ;; An entries function that signals, from the timer as from a key:
+      ;; the sidebar says so, and the walk signals it.
+      (setq entries (lambda () (error "Lost")))
+      (portal-terminal-sidebar-refresh)
+      (portal-sidebar-test--settle)
+      (should (equal (portal-sidebar-test--rows) '("Entries function: Lost")))
+      (should-error (portal-terminal-next))
+      (setq entries (lambda () 'nonsense))
+      (with-current-buffer portal-terminal-sidebar--name (revert-buffer))
+      (should (string-prefix-p "Not a list of entries: " (car (portal-sidebar-test--rows))))
+      (with-current-buffer portal-terminal-sidebar--name
+        (should (equal (get-text-property (point-min) 'help-echo)
+                       "Not a list of entries: nonsense"))))))
+
+;; Entries may choose terminals by what Portal follows, and a row may say
+;; it with a face alone: either change draws the sidebar afresh.
+(ert-deftest portal-terminal-sidebar-follows-what-its-functions-read ()
+  (portal-sidebar-test--environment
+    (let* ((file (current-buffer))
+           (agent (portal-sidebar-test--open "one/app" "agent"))
+           (shell (portal-sidebar-test--open "two/app" "shell"))
+           (portal-terminal-sidebar-entries-function
+            (lambda ()
+              (seq-filter (lambda (buffer)
+                            (equal (plist-get (portal-terminal-metadata buffer) :program)
+                                   "/opt/bin/claude"))
+                          (portal-terminal-buffers))))
+           (portal-terminal-sidebar-row-function
+            (lambda (buffer)
+              (list :label (propertize "row" 'face
+                                       (if (plist-get (portal-terminal-metadata buffer) :title)
+                                           'bold
+                                         'italic))))))
+      (ignore shell)
+      (switch-to-buffer file)
+      (portal-terminal-sidebar)
+      (should (equal (portal-sidebar-test--lines) '(" No terminals")))
+      ;; A program the entries choose by starts in a terminal they left
+      ;; out, after one of the same name they do not choose.
+      (portal-fake-native-report (buffer-local-value 'portal-view--target agent)
+                                 :program "/usr/bin/claude")
+      (portal-sidebar-test--settle)
+      (should (equal (portal-sidebar-test--lines) '(" No terminals")))
+      (portal-fake-native-report (buffer-local-value 'portal-view--target agent)
+                                 :program "/opt/bin/claude")
+      (portal-sidebar-test--settle)
+      (should (equal (portal-sidebar-test--rows) '("row")))
+      (let ((face (lambda ()
+                    (with-current-buffer portal-terminal-sidebar--name
+                      (goto-char (point-min))
+                      (search-forward "row")
+                      (get-text-property (match-beginning 0) 'face)))))
+        (should (eq (funcall face) 'italic))
+        ;; The row's text stays the same; only its face changes.
+        (portal-fake-native-report (buffer-local-value 'portal-view--target agent)
+                                   :title "Working")
+        (portal-sidebar-test--settle)
+        (should (eq (funcall face) 'bold))))))
+
+(defconst portal-sidebar-test--guide
+  (expand-file-name "../docs/terminals.md"
+                    (file-name-directory (or load-file-name
+                                             (bound-and-true-p byte-compile-current-file)
+                                             buffer-file-name)))
+  "The terminal guide, whose examples the tests run.")
+
+(defun portal-sidebar-test--example (name)
+  "Return the terminal guide's example NAME as one form, for `eval'.
+An example is the Emacs Lisp block after a line \"<!-- example: NAME -->\"."
+  (with-temp-buffer
+    (insert-file-contents portal-sidebar-test--guide)
+    (unless (re-search-forward
+             (format "^<!-- example: %s -->\n```elisp\n" (regexp-quote name)) nil t)
+      (error "docs/terminals.md has no example %s" name))
+    (let ((start (point)))
+      (re-search-forward "^```$")
+      (car (read-from-string (concat "(progn\n" (buffer-substring-no-properties
+                                                  start (match-beginning 0))
+                                     ")"))))))
+
+(ert-deftest portal-terminal-sidebar-runs-the-guides-example ()
+  (portal-sidebar-test--environment
+    (let ((portal-terminal-sidebar-entries-function portal-terminal-sidebar-entries-function)
+          (portal-terminal-sidebar-row-function portal-terminal-sidebar-row-function)
+          (timers timer-list)
+          (file (current-buffer)))
+      (dolist (folder '("web/site/.git" "loose"))
+        (make-directory (portal-sidebar-test--path folder) t))
+      (unwind-protect
+          (let* ((api (portal-sidebar-test--open "one/app" "api"))
+                 (page (portal-sidebar-test--open "web/site" "page"))
+                 (agent (portal-sidebar-test--open "one/app" "agent"))
+                 (shell (portal-sidebar-test--open "loose" "shell")))
+            (with-current-buffer shell (portal-terminal-set-project nil))
+            (portal-sidebar-test--status agent 'working :app "claude-code")
+            (with-current-buffer agent
+              (setq portal-terminal--status
+                    (plist-put portal-terminal--status :time (- (float-time) 125))))
+            (switch-to-buffer file)
+            (eval (portal-sidebar-test--example "sidebar-by-project") t)
+            (portal-terminal-sidebar)
+            ;; By project, in the order the terminals were made, the one of
+            ;; no project after; the agent's row says how long ago it reported.
+            (should (equal (portal-sidebar-test--rows)
+                           '("app" "api" "C agent 2m ⋯" "site" "page" "shell")))
+            (should (equal (portal-terminal-sidebar-buffers) (list api agent page shell)))
+            ;; A terminal given another project moves there, with no key
+            ;; pressed, and a project goes where its first terminal is.
+            (with-current-buffer api
+              (portal-terminal-set-project (portal-sidebar-test--path "web/site")))
+            (portal-sidebar-test--settle)
+            (should (equal (portal-sidebar-test--rows)
+                           '("site" "api" "page" "app" "C agent 2m ⋯" "shell")))
+            ;; The guide refreshes it each minute.
+            (should (cl-some (lambda (timer)
+                               (and (eq (timer--function timer) #'portal-terminal-sidebar-refresh)
+                                    (equal (timer--repeat-delay timer) 60)))
+                             timer-list)))
+        (dolist (timer (cl-set-difference timer-list timers))
+          (when (eq (timer--function timer) #'portal-terminal-sidebar-refresh)
+            (cancel-timer timer)))))))
 
 (provide 'portal-terminal-sidebar-tests)
 ;;; portal-terminal-sidebar-tests.el ends here

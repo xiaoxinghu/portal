@@ -58,7 +58,8 @@ value is a number that orders such buffers by when they were made.")
 They run each time Portal caches a terminal's facts, after it has, with
 the plist `portal--inspect' returned.  They also run when Portal learns
 a terminal's program elsewhere, as from a Rex server for a block, with a
-plist of `:program' alone.")
+plist of `:program' alone, and when a terminal is assigned a project,
+with a plist of `:project' alone.")
 (defvar portal-terminal--native-maps)
 (declare-function portal-terminal-refresh-bindings "portal-terminal-bindings" ())
 (declare-function portal-terminal-quick--display "portal-terminal-quick" (buffer))
@@ -578,11 +579,13 @@ none of this, and ends no Rex block."
 
 (defun portal-terminal--in-order ()
   "Return the terminals' buffers in the order of the sidebar of terminals.
-That is each Rex session's blocks, the sessions in their server's order
-and a session's blocks in the order their buffers were made, then
-Portal's own terminals in the order they were made; quick terminals are
-left out.  It is the same whether the sidebar is shown or not, and
-`portal-terminal-next', `-previous' and `-select-index' walk it.
+That is `portal-terminal-sidebar-buffers': by default each Rex session's
+blocks, the sessions in their server's order and a session's blocks in
+the order their buffers were made, then Portal's own terminals in the
+order they were made; quick terminals are left out.  With entries of
+your own, the terminals in them.  It is the same whether the sidebar is
+shown or not, and `portal-terminal-next', `-previous' and
+`-select-index' walk it.
 Without Rex loaded there are no blocks, and it is `portal-terminal-buffers'."
   (if (featurep 'portal-rex)
       (progn (require 'portal-terminal-sidebar) (portal-terminal-sidebar-buffers))
@@ -653,6 +656,7 @@ argument, the terminal belongs to no project.  Its name stays as it is."
   (setq portal-terminal--project
         (and directory (or (portal-project-root directory)
                            (user-error "No project contains %s" directory))))
+  (run-hook-with-args 'portal-terminal--changed-functions (list :project portal-terminal--project))
   (message "Terminal project: %s"
            (if portal-terminal--project (abbreviate-file-name portal-terminal--project) "none")))
 (defun portal-terminal--split (side)

@@ -2,8 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;; `portal-terminal-sidebar' shows *Portal terminals* in a narrow side
-;; window: every terminal, the blocks of each Rex session under the
-;; session's heading, then Portal's own terminals, each row with its
+;; window: a list of terminals, and how they are grouped and ordered.
+;; What is listed, and in what groups, is a function's, as is what a row
+;; says: by default every terminal, the blocks of each Rex session under
+;; the session's heading, then Portal's own terminals, each row with its
 ;; program's icon and the mark of what the program is doing.  It is a
 ;; roster: a row keeps its place whatever its status.  It is drawn from
 ;; what Emacs holds, asking the server nothing, and drawn afresh as that
@@ -162,51 +164,149 @@ Set it before Evil or this file loads; nil leaves Evil untouched."
   (define-fringe-bitmap 'portal-terminal-sidebar-current-bar
     [224] nil nil '(center repeated)))
 
-;;; The order
+;;; The entries
 
-(defun portal-terminal-sidebar-tree ()
-  "Return the terminals as the sidebar lists them, with their groups.
-The value is (SERVERS . TERMINALS).  SERVERS holds an entry for each
-connection to a Rex server that has its sessions, oldest first:
-\(CONNECTION . SESSIONS).  SESSIONS are in the order the connection holds
-them, the server's, empty ones included, each (SESSION-ID LABEL . BLOCKS):
-the buffers of its blocks, in the order they were made.  TERMINALS are
-the buffers of Portal's own terminals, whose programs Emacs runs, in the
-order they were made.  Quick terminals are left out."
-  (cons (cl-loop for connection in portal-rex--connections
-                 when (portal-rex-connection-sessions connection)
-                 collect (cons connection
-                               (cl-loop for session across (portal-rex-connection-sessions connection)
-                                        for id = (plist-get session :session_id)
-                                        collect (cons id (cons (plist-get session :label)
-                                                               (portal-terminal-sidebar--blocks
-                                                                connection id))))))
-        (cl-remove-if (lambda (buffer) (buffer-local-value 'portal-rex-block-connection buffer))
-                      (portal-terminal-buffers))))
+(defcustom portal-terminal-sidebar-entries-function #'portal-terminal-sidebar-default-entries
+  "The function that returns the sidebar's whole content, in order.
+It takes no argument, and returns a list of entries.  An entry is a
+terminal's buffer, which is a row, or a group, (KEY HEADING . ENTRIES):
+a heading, with ENTRIES, a list of entries again, under it.  So a
+nested group, an empty one and a terminal under no heading are all the
+one shape.  KEY is anything but nil or a buffer, compared with `equal',
+and unique among its siblings; with the keys of the groups above it,
+from the top down, it is the group's path, which names it from one draw
+to the next: a fold, and point on its heading, go by it.
+
+HEADING is a plist.  `:label' is the heading's text, a string, its faces
+kept.  `:folded', non-nil, starts the group folded: its entries left
+out, its heading ending with how many terminals it has and the mark of
+the most urgent.  Once `portal-terminal-sidebar-toggle-fold' has folded
+or opened a group, it stays so whatever `:folded' says, until Emacs
+ends; until then, it is as `:folded' says at each draw.  `:fixed',
+non-nil, makes the heading a title, which neither folds nor takes a
+click, and `:cut' `start' cuts a label too long for the sidebar at its
+start, keeping its end.
+
+The sidebar is drawn afresh when Portal sees a change, as its Rex
+sessions and its terminals change; a function that reads something
+else calls `portal-terminal-sidebar-refresh' when that changes.  It must
+not call `portal-terminal-sidebar-buffers' without an argument, which
+calls it.  When it signals, or returns what is not an entry, the
+sidebar says so in place of what it could not draw.  The default,
+`portal-terminal-sidebar-default-entries', groups the blocks of Rex by
+session."
+  :type 'function
+  :group 'portal-terminal)
+
+(defun portal-terminal-sidebar-default-entries ()
+  "Return the sidebar's entries as Portal groups them.
+Each Rex session is a group, (session . ID) its key, its blocks under it
+in the order they were made, and the sessions in the order their server
+holds them, empty ones included.  With more than one server connected,
+each server's sessions are under a title, (server . SOCKET) its key,
+the servers oldest first; a connection that has not had its sessions
+yet has none.  Portal's own terminals, whose programs Emacs runs,
+follow in the order they were made.  Quick terminals are left out."
+  (let ((servers (cl-loop for connection in portal-rex--connections
+                          when (portal-rex-connection-sessions connection)
+                          collect (cons connection (portal-terminal-sidebar--sessions connection)))))
+    (append (if (cdr servers)
+                (cl-loop for (connection . sessions) in servers
+                         collect `((server . ,(portal-rex-connection-socket connection))
+                                   (:label ,(propertize (portal-rex--named connection)
+                                                        'face 'portal-terminal-sidebar-server)
+                                    :fixed t :cut start)
+                                   ,@sessions))
+              (cdar servers))
+            (cl-remove-if (lambda (buffer) (buffer-local-value 'portal-rex-block-connection buffer))
+                          (portal-terminal-buffers)))))
+
+(defun portal-terminal-sidebar--sessions (connection)
+  "Return CONNECTION's sessions as groups of the sidebar, in its order."
+  (cl-loop for session across (portal-rex-connection-sessions connection)
+           for id = (plist-get session :session_id)
+           for label = (plist-get session :label)
+           for blocks = (portal-terminal-sidebar--blocks connection id)
+           collect `((session . ,id)
+                     (:label ,(propertize (if (and label (not (string-empty-p label))) label id)
+                                          'face (if blocks
+                                                    'portal-terminal-sidebar-session
+                                                  'portal-terminal-sidebar-empty-session)))
+                     ,@blocks)))
 
 (defun portal-terminal-sidebar--blocks (connection session-id)
   "Return the buffers of CONNECTION's blocks in SESSION-ID, oldest first."
   (sort (portal-rex-buffers connection session-id)
         :key (lambda (buffer) (or (buffer-local-value 'portal-terminal--elsewhere buffer) 0))))
 
-(defun portal-terminal-sidebar-buffers ()
+(defun portal-terminal-sidebar--entries ()
+  "Return (ENTRIES . PROBLEM), from `portal-terminal-sidebar-entries-function'.
+PROBLEM is nil, or says why there are no entries: the function signaled,
+or gave what is not a list."
+  (condition-case err
+      (let ((entries (funcall portal-terminal-sidebar-entries-function)))
+        (if (proper-list-p entries)
+            (list entries)
+          (cons nil (format "Not a list of entries: %s" (portal-terminal-sidebar--printed entries)))))
+    (error (cons nil (format "Entries function: %s" (error-message-string err))))))
+
+(defun portal-terminal-sidebar--printed (value)
+  "Return VALUE printed short, for saying what was wrong with it."
+  (let ((print-length 4) (print-level 2))
+    (truncate-string-to-width (format "%S" value) 60 nil nil t)))
+
+(defun portal-terminal-sidebar--kind (entry)
+  "Return what ENTRY is: `terminal', `group', or a string saying it is neither."
+  (cond ((and (bufferp entry) (portal-terminal--p entry)) 'terminal)
+        ((bufferp entry) (if (buffer-live-p entry)
+                             (format "Not a terminal: %s" (buffer-name entry))
+                           "A killed buffer"))
+        ((and (consp entry) (car entry) (not (bufferp (car entry)))
+              (consp (cdr entry)) (plistp (cadr entry))
+              (stringp (plist-get (cadr entry) :label))
+              (proper-list-p (cddr entry)))
+         'group)
+        (t (format "Not an entry: %s" (portal-terminal-sidebar--printed entry)))))
+
+(cl-defun portal-terminal-sidebar-buffers (&optional (entries nil given))
   "Return the terminals' buffers in the sidebar's order, folded or not.
-That is each connection's sessions' blocks, then Portal's own terminals,
-as `portal-terminal-sidebar-tree' groups them."
-  (pcase-let ((`(,servers . ,terminals) (portal-terminal-sidebar-tree)))
-    (append (cl-loop for (_connection . sessions) in servers
-                     append (cl-loop for (_id _label . blocks) in sessions append blocks))
-            terminals)))
+They are the terminals of ENTRIES, in order, or when ENTRIES is not
+given, of what `portal-terminal-sidebar-entries-function' returns.
+`portal-terminal-next', `-previous' and `-select-index' walk them.
+What is no entry is left out; when the function signals, so does this."
+  (unless given
+    (pcase-let ((`(,value . ,problem) (portal-terminal-sidebar--entries)))
+      (when problem (error "%s" problem))
+      (setq entries value)))
+  (let (terminals)
+    (dolist (entry entries)
+      (pcase (portal-terminal-sidebar--kind entry)
+        ('terminal (push entry terminals))
+        ('group (setq terminals (append (reverse (portal-terminal-sidebar-buffers (cddr entry)))
+                                        terminals)))))
+    (nreverse terminals)))
 
 ;;; Drawing
 
 (defvar portal-terminal-sidebar--folded nil
-  "The IDs of the Rex sessions folded in the sidebar, whose rows it leaves out.")
+  "The groups folded or opened by hand in the sidebar, as (PATH . STATE).
+PATH is a group's path and STATE `folded' or `unfolded': it wins over
+the group's `:folded', which says how a group not here is drawn.")
 
 (defvar-local portal-terminal-sidebar--drawn nil
-  "The terminals the sidebar was last drawn with, folded ones too.
-Each is (BUFFER NAME PROGRAM): its buffer's name and the program its row
-named then.")
+  "The terminals there were when the sidebar was last drawn, folded ones too.
+Each is (BUFFER NAME ROW PROJECT DIRECTORY PROGRAM): its buffer's name,
+the parts of its row, nil for a terminal not listed, and its project,
+directory and program then.")
+
+(defvar-local portal-terminal-sidebar--hidden nil
+  "The terminals folded away when the sidebar was last drawn.
+Each is (BUFFER . PATH), PATH that of the heading that hides it.")
+
+(defvar portal-terminal-sidebar--usable-icons nil
+  "The icons the sidebar was last drawn with.
+They are as `portal-terminal-sidebar--icons' gives them, and
+`portal-terminal-sidebar-default-row' takes a program's icon from them.")
 
 (defvar-local portal-terminal-sidebar--drawn-width nil
   "The width, in columns, the sidebar's text was last drawn to.")
@@ -269,14 +369,6 @@ buffer, the same text on every frame that shows it."
   "Return the frames with a window showing the sidebar, the current buffer."
   (delete-dups (mapcar #'window-frame (get-buffer-window-list nil 'nomini t))))
 
-(defun portal-terminal-sidebar--icon (icon icons)
-  "Return ICON, a string or nil, padded to the width of the widest of ICONS.
-ICONS are entries of `portal-terminal-sidebar-program-icons'.  Without
-an icon, spaces: a row's name starts in the same column either way."
-  (let* ((width (apply #'max 1 (mapcar (lambda (entry) (string-width (cdr entry))) icons)))
-         (icon (truncate-string-to-width (or icon "") width)))
-    (concat icon (make-string (- width (string-width icon)) ?\s))))
-
 (defun portal-terminal-sidebar--label (buffer)
   "Return the name of terminal BUFFER's row.
 A block's label, or the buffer's name without its asterisks."
@@ -302,8 +394,10 @@ Without a status or a mark for it, spaces."
              :key (lambda (status)
                     (cl-position (plist-get status :state) portal-rex--states :key #'cdr)))))
 
-(defun portal-terminal-sidebar--line (prefix text face right width &optional end)
-  "Return a line WIDTH columns wide: PREFIX, TEXT in FACE, then RIGHT and END.
+(defun portal-terminal-sidebar--line (prefix text face right width &optional end start)
+  "Return a line WIDTH columns wide: PREFIX, TEXT, then RIGHT and END.
+TEXT is in FACE when it is non-nil, and keeps its own faces otherwise.
+With START non-nil, a TEXT too long is cut at its start, not its end.
 RIGHT and END, a space between them, end at the right, and TEXT is cut
 short to leave them room.  A blank END is the place of a status's mark
 without one: RIGHT ends the line then, the place kept before it, so TEXT
@@ -317,24 +411,36 @@ WIDTH so hover and clicks span the full row."
                      (t (concat right " " end)))))
     (when (and right (< (funcall room tail) 6))
       (setq tail end))
-    (let* ((text (truncate-string-to-width text (max (funcall room tail) 1) nil nil t))
+    (let* ((text (portal-terminal-sidebar--cut (if face (propertize text 'face face) text)
+                                               (max (funcall room tail) 1) start))
            (pad (max 0 (- width (string-width prefix) (string-width text)
                           (if tail (string-width tail) 0)))))
-      (concat prefix (propertize text 'face face)
+      (concat prefix text
               (when (> pad 0) (make-string pad ?\s))
               tail))))
 
-(defun portal-terminal-sidebar--tail (text width)
-  "Return TEXT, or as much of its end as fits in WIDTH columns after an ellipsis.
-A server is told apart by the end of its socket's name."
-  (if (<= (string-width text) width)
-      text
-    (let* ((ellipsis (truncate-string-ellipsis))
-           (room (- width (string-width ellipsis)))
-           (start (length text)))
-      (while (and (> start 0) (<= (string-width text (1- start)) room))
-        (cl-decf start))
-      (concat ellipsis (substring text start)))))
+(defun portal-terminal-sidebar--cut (text width &optional start)
+  "Return TEXT cut to WIDTH columns, an ellipsis at its end in the face before it.
+With START non-nil, it is cut at its start instead, the ellipsis first:
+a server is told apart by the end of its socket's name."
+  (cond ((<= (string-width text) width) text)
+        (start
+         (let* ((ellipsis (truncate-string-ellipsis))
+                (room (- width (string-width ellipsis)))
+                (start (length text)))
+           (while (and (> start 0) (<= (string-width text (1- start)) room))
+             (cl-decf start))
+           (concat (propertize ellipsis 'face (get-text-property (min start (1- (length text)))
+                                                                 'face text))
+                   (substring text start))))
+        (t
+         (let* ((cut (truncate-string-to-width text width nil nil t))
+                (ellipsis (length (truncate-string-ellipsis)))
+                (before (- (length cut) ellipsis 1)))
+           (when (>= before 0)
+             (put-text-property (1+ before) (length cut)
+                                'face (get-text-property before 'face cut) cut))
+           cut))))
 
 (defun portal-terminal-sidebar--insert (lines clickable &rest properties)
   "Insert LINES, each followed by a newline, with PROPERTIES on all of them.
@@ -347,65 +453,179 @@ including, its final newline so consecutive items hover separately."
     (when clickable
       (put-text-property start (1- (point)) 'mouse-face 'portal-terminal-sidebar-hover))))
 
-(defun portal-terminal-sidebar--insert-row (buffer indent width icons
-                                                  &optional connection session-id)
-  "Insert the row of terminal BUFFER, INDENT before its icon, WIDTH columns wide.
-ICONS are the icons to use, as `portal-terminal-sidebar--icons' gives
-them: a program without one has its initial in the icon's place, as a
-person without a picture has, and its name at the right, before the mark
-of the terminal's status.  CONNECTION and SESSION-ID are those of a
-block's session.  A blocked or failed terminal has a second line,
-saying what its program said."
+;;; A row
+
+(defcustom portal-terminal-sidebar-row-function #'portal-terminal-sidebar-default-row
+  "The function that returns what a terminal's row in the sidebar says.
+It is called with the terminal's buffer, and returns a plist of the
+row's parts, each a string, its faces kept, or nil: `:icon', in a column
+at the left as wide as the widest icon; `:label'; `:note', at the right,
+left out on a row too narrow for it; `:mark', at the right end, never
+left out; and `:detail', a second line, under the label.  The row is
+drawn afresh when Portal sees a change, as when a terminal's status or
+program changes, and when the function gives other parts for a terminal
+that has changed; one that shows what changes alone, as the time does,
+calls `portal-terminal-sidebar-refresh'.  When it signals, or returns
+what is not such a plist, the row says so on its second line.  The
+default, `portal-terminal-sidebar-default-row', is the one to call to
+change one part."
+  :type 'function
+  :group 'portal-terminal)
+
+(defconst portal-terminal-sidebar--parts '(:icon :label :note :mark :detail)
+  "The parts of a row.")
+
+(defun portal-terminal-sidebar-default-row (buffer)
+  "Return the parts of terminal BUFFER's row as Portal draws it.
+`:icon' is its program's icon, when every frame that shows the sidebar
+draws it, else the program's initial; `:label' the block's label or the
+buffer's name; `:note' the program's name when it has no icon; `:mark'
+the mark of its status, spaces without one, so a label is cut the same
+as a status comes and goes; and `:detail', for a blocked or failed
+terminal, what its program said.  See `portal-terminal-sidebar-row-function'."
   (let* ((status (buffer-local-value 'portal-terminal--status buffer))
+         (state (plist-get status :state))
          (program (portal-terminal-sidebar--program buffer))
-         (icon (and program (cdr (assoc program icons))))
+         (icon (and program (cdr (assoc program portal-terminal-sidebar--usable-icons))))
          (icon-face (and icon (cdr (assoc program portal-terminal-sidebar-program-faces))))
-         (styled-icon (and icon (if icon-face (propertize icon 'face icon-face) icon)))
-         (initial (and program (not icon)
-                       (propertize (upcase (truncate-string-to-width program 1))
-                                   'face 'portal-terminal-sidebar-program)))
-         (prefix (concat indent (portal-terminal-sidebar--icon (or styled-icon initial) icons) "  "))
-         (label-faces (delq nil (list (and (eq (plist-get status :state) 'working)
-                                           'portal-terminal-sidebar-working)
-                                      (and (not connection) 'portal-terminal-sidebar-terminal))))
+         (label (portal-terminal-sidebar--label buffer))
+         (faces (delq nil (list (and (eq state 'working) 'portal-terminal-sidebar-working)
+                                (and (not (buffer-local-value 'portal-rex-block-connection buffer))
+                                     'portal-terminal-sidebar-terminal)))))
+    (list :icon (cond ((and icon icon-face) (propertize icon 'face icon-face))
+                      (icon)
+                      (program (propertize (upcase (truncate-string-to-width program 1))
+                                           'face 'portal-terminal-sidebar-program)))
+          :label (if faces (propertize label 'face (if (cdr faces) faces (car faces))) label)
+          :note (and program (not icon) (propertize program 'face 'portal-terminal-sidebar-program))
+          :mark (portal-terminal-sidebar--mark status)
+          :detail (and (memq state '(blocked error))
+                       (propertize (or (plist-get status :message)
+                                       (portal-terminal--status-word status))
+                                   'face (portal-terminal--status-face status))))))
+
+(defun portal-terminal-sidebar--row (buffer)
+  "Return the parts of terminal BUFFER's row, from its row function.
+That is `portal-terminal-sidebar-row-function'.
+When the function signals, or gives what is not a row, they say so:
+BUFFER's label, and on the second line what went wrong."
+  (let* ((problem nil)
+         (row (condition-case err
+                  (funcall portal-terminal-sidebar-row-function buffer)
+                (error (setq problem (error-message-string err))))))
+    (unless problem
+      (setq problem
+            (if (not (plistp row))
+                (format "Not a row: %s" (portal-terminal-sidebar--printed row))
+              (cl-loop for part in portal-terminal-sidebar--parts
+                       for value = (plist-get row part)
+                       thereis (and value (not (stringp value))
+                                    (format "%s is not a string: %s"
+                                            part (portal-terminal-sidebar--printed value)))))))
+    (if problem
+        (list :label (portal-terminal-sidebar--label buffer)
+              :detail (propertize (concat "Row function: " problem) 'face 'error))
+      (cl-loop for part in portal-terminal-sidebar--parts
+               nconc (list part (plist-get row part))))))
+
+(defun portal-terminal-sidebar--insert-row (buffer row indent icon-width width path)
+  "Insert the row of terminal BUFFER, whose parts are ROW.
+INDENT comes before its icon, which is padded to ICON-WIDTH columns, and
+it is WIDTH columns wide.  PATH is that of the group it is in."
+  (let* ((icon (truncate-string-to-width (or (plist-get row :icon) "") icon-width))
+         (prefix (concat indent icon (make-string (- icon-width (string-width icon)) ?\s) "  "))
+         (detail (plist-get row :detail))
          (lines (list (portal-terminal-sidebar--line
-                       prefix (portal-terminal-sidebar--label buffer)
-                       (if (cdr label-faces) label-faces (car label-faces))
-                       (and program (not icon)
-                            (propertize program 'face 'portal-terminal-sidebar-program))
-                       width (portal-terminal-sidebar--mark status)))))
-    (when (memq (plist-get status :state) '(blocked error))
-      (setq lines (append lines
-                          (list (portal-terminal-sidebar--line
-                                 (make-string (string-width prefix) ?\s)
-                                 (or (plist-get status :message)
-                                     (portal-terminal--status-word status))
-                                 (portal-terminal--status-face status) nil width)))))
+                       prefix (or (plist-get row :label) "") nil
+                       (plist-get row :note) width (plist-get row :mark)))))
+    (when detail
+      (setq lines (append lines (list (portal-terminal-sidebar--line
+                                       (make-string (string-width prefix) ?\s)
+                                       (string-replace "\n" " " detail) nil nil width)))))
     (portal-terminal-sidebar--insert
      lines t
      'portal-terminal-sidebar-item buffer
-     'portal-terminal-sidebar-connection connection
-     'portal-terminal-sidebar-session session-id)))
+     'portal-terminal-sidebar-path path)))
 
-(defun portal-terminal-sidebar--insert-heading (connection session-id label blocks indent width)
-  "Insert the heading of CONNECTION's session SESSION-ID, called LABEL.
-BLOCKS are its blocks' buffers.  INDENT comes before it, and it is WIDTH
-columns wide.  A folded session's heading ends with how many blocks it
-has and its most urgent block's mark, where a row's mark is."
-  (let ((folded (and blocks (member session-id portal-terminal-sidebar--folded))))
+(defun portal-terminal-sidebar--insert-heading (key heading path terminals folded indent width)
+  "Insert the heading of the group KEY, whose plist is HEADING and path PATH.
+TERMINALS are the terminals under it, and FOLDED is non-nil when its
+entries are left out: then it ends with how many terminals there are
+and the mark of the most urgent, where a row's mark is.  INDENT comes
+before it, and it is WIDTH columns wide."
+  (let ((fixed (plist-get heading :fixed)))
     (portal-terminal-sidebar--insert
      (list (portal-terminal-sidebar--line
-            indent (if (and label (not (string-empty-p label))) label session-id)
-            (if blocks 'portal-terminal-sidebar-session 'portal-terminal-sidebar-empty-session)
-            (and folded (propertize (number-to-string (length blocks))
+            indent (plist-get heading :label) nil
+            (and folded (propertize (number-to-string (length terminals))
                                     'face 'portal-terminal-sidebar-program))
             width
             (and folded (portal-terminal-sidebar--mark
-                         (portal-terminal-sidebar--urgent blocks)))))
-     t
-     'portal-terminal-sidebar-item (cons 'session session-id)
-     'portal-terminal-sidebar-connection connection
-     'portal-terminal-sidebar-session session-id)))
+                         (portal-terminal-sidebar--urgent terminals)))
+            (eq (plist-get heading :cut) 'start)))
+     (not fixed)
+     'portal-terminal-sidebar-item key
+     'portal-terminal-sidebar-heading (cond (fixed 'fixed) (folded 'folded) (t 'open))
+     'portal-terminal-sidebar-path path
+     'portal-terminal-sidebar-first (car terminals))))
+
+(defun portal-terminal-sidebar--insert-problem (indent text width)
+  "Insert a line saying TEXT, what went wrong, WIDTH columns wide.
+INDENT comes before it."
+  (portal-terminal-sidebar--insert
+   (list (portal-terminal-sidebar--line indent (string-replace "\n" " " text) 'error nil width))
+   nil 'help-echo text))
+
+(defun portal-terminal-sidebar--folded-p (path heading children)
+  "Return non-nil when the group at PATH, HEADING its plist, is drawn folded.
+A fold toggled by hand wins; until there is one, HEADING's `:folded'
+says.  A title never folds, nor does a group with nothing under it."
+  (and children
+       (not (plist-get heading :fixed))
+       (pcase (alist-get path portal-terminal-sidebar--folded nil nil #'equal)
+         ('folded t)
+         ('unfolded nil)
+         (_ (plist-get heading :folded)))
+       t))
+
+(defun portal-terminal-sidebar--insert-entries (entries depth path hidden rows icon-width width)
+  "Insert ENTRIES, DEPTH groups deep, in the group whose path is PATH.
+PATH is the keys of the groups they are in, from the top down.  HIDDEN
+is the path of a folded heading they are under, or nil: then nothing is
+inserted, and their terminals are noted as hidden by it.  ROWS are the
+terminals' rows, (BUFFER . PARTS); ICON-WIDTH the width of the icons'
+column and WIDTH that of a line."
+  (let ((row-indent (make-string (max 1 (* 2 depth)) ?\s))
+        keys)
+    (dolist (entry entries)
+      (pcase (portal-terminal-sidebar--kind entry)
+        ('terminal
+         (if hidden
+             (push (cons entry hidden) portal-terminal-sidebar--hidden)
+           (portal-terminal-sidebar--insert-row
+            entry (cdr (assq entry rows)) row-indent icon-width width path)))
+        ('group
+         (pcase-let* ((`(,key ,heading . ,children) entry)
+                      (path (append path (list key)))
+                      (folded (portal-terminal-sidebar--folded-p path heading children)))
+           (cond ((member key keys)
+                  (unless hidden
+                    (portal-terminal-sidebar--insert-problem
+                     row-indent (format "Another group with the key %s"
+                                        (portal-terminal-sidebar--printed key))
+                     width)))
+                 (t
+                  (push key keys)
+                  (unless hidden
+                    (portal-terminal-sidebar--insert-heading
+                     key heading path (portal-terminal-sidebar-buffers children) folded
+                     (make-string (1+ (* 2 depth)) ?\s) width))
+                  (portal-terminal-sidebar--insert-entries
+                   children (1+ depth) path (or hidden (and folded path))
+                   rows icon-width width)))))
+        (problem
+         (unless hidden
+           (portal-terminal-sidebar--insert-problem row-indent problem width)))))))
 
 (defun portal-terminal-sidebar--width ()
   "Return the width to draw the sidebar's text to, in columns.
@@ -419,40 +639,40 @@ That of the narrowest window showing it, less a column at the right."
   "Draw the sidebar afresh in the current buffer."
   (let* ((inhibit-read-only t)
          (width (portal-terminal-sidebar--width))
-         (tree (portal-terminal-sidebar-tree))
-         (several (cdar tree))
-         (indent (if several "   " " "))
          (frames (portal-terminal-sidebar--frames))
-         (icons (portal-terminal-sidebar--icons (or frames (list (selected-frame)))))
-         drawn)
+         (icons (setq portal-terminal-sidebar--usable-icons
+                      (portal-terminal-sidebar--icons (or frames (list (selected-frame))))))
+         (entries (portal-terminal-sidebar--entries))
+         (rows (mapcar (lambda (buffer) (cons buffer (portal-terminal-sidebar--row buffer)))
+                       (delete-dups (portal-terminal-sidebar-buffers (car entries)))))
+         (icon-width (apply #'max 1 (append (mapcar (lambda (entry) (string-width (cdr entry))) icons)
+                                            (mapcar (lambda (row)
+                                                      (string-width (or (plist-get (cdr row) :icon) "")))
+                                                    rows)))))
     (erase-buffer)
-    (pcase-dolist (`(,connection . ,sessions) (car tree))
-      (when several
-        (portal-terminal-sidebar--insert
-         (list (portal-terminal-sidebar--line
-                " " (portal-terminal-sidebar--tail (portal-rex--named connection) (1- width))
-                'portal-terminal-sidebar-server nil width))
-         nil
-         'portal-terminal-sidebar-item (cons 'server (portal-rex-connection-socket connection))))
-      (pcase-dolist (`(,id ,label . ,blocks) sessions)
-        (portal-terminal-sidebar--insert-heading connection id label blocks indent width)
-        (dolist (buffer blocks)
-          (push buffer drawn)
-          (unless (member id portal-terminal-sidebar--folded)
-            (portal-terminal-sidebar--insert-row buffer (concat indent " ") width icons connection id)))))
-    (dolist (buffer (cdr tree))
-      (push buffer drawn)
-      (portal-terminal-sidebar--insert-row buffer " " width icons))
+    (setq portal-terminal-sidebar--hidden nil)
+    (when (cdr entries)
+      (portal-terminal-sidebar--insert-problem " " (cdr entries) width))
+    (portal-terminal-sidebar--insert-entries (car entries) 0 nil nil rows icon-width width)
     (when (bobp)
       (insert (propertize " No terminals\n" 'face 'shadow)))
     (setq portal-terminal-sidebar--drawn
           (mapcar (lambda (buffer)
-                    (list buffer (buffer-name buffer) (portal-terminal-sidebar--program buffer)))
-                  (nreverse drawn))
+                    (cons buffer (portal-terminal-sidebar--facts buffer (cdr (assq buffer rows)))))
+                  (delete-dups (append (mapcar #'car rows) (portal-terminal-buffers))))
           portal-terminal-sidebar--drawn-width width
           portal-terminal-sidebar--drawn-frames frames
           portal-terminal-sidebar--drawn-at (float-time)
           portal-terminal-sidebar--missed nil)))
+
+(defun portal-terminal-sidebar--facts (buffer row)
+  "Return what the sidebar notes of terminal BUFFER as it draws it, ROW its row.
+That is (NAME ROW PROJECT DIRECTORY PROGRAM): a change to any of them,
+a face of the row's too, draws the sidebar afresh.  The program is noted
+for a terminal the entries left out, which they may list by it."
+  (with-current-buffer buffer
+    (list (buffer-name) row portal-terminal--project portal-terminal--directory
+          portal-terminal--program)))
 
 (defun portal-terminal-sidebar--find (item)
   "Return where ITEM's lines start in the sidebar, or nil."
@@ -462,28 +682,46 @@ That of the narrowest window showing it, less a column at the right."
       (setq position (next-single-property-change position 'portal-terminal-sidebar-item)))
     (and position (< position (point-max)) position)))
 
+(defun portal-terminal-sidebar--find-heading (path)
+  "Return where the heading of the group whose path is PATH starts, or nil."
+  (save-excursion
+    (goto-char (point-min))
+    (cl-loop until (eobp)
+             when (and (get-text-property (point) 'portal-terminal-sidebar-heading)
+                       (equal (get-text-property (point) 'portal-terminal-sidebar-path) path))
+             return (point)
+             do (forward-line 1))))
+
+(defun portal-terminal-sidebar--find-item (item path)
+  "Return where ITEM's lines start, or nil.
+ITEM is a terminal's buffer, or the key of the heading at PATH."
+  (cond ((bufferp item) (portal-terminal-sidebar--find item))
+        (item (portal-terminal-sidebar--find-heading path))))
+
 (defun portal-terminal-sidebar--place (position)
   "Return what POSITION is on, to find it again after a redraw.
-That is (ITEM SESSION OFFSET LINE COLUMN): the row or heading there, the
-session of a block's row, which of the item's lines it is, the line's
-number and the column."
+That is (ITEM PATH OFFSET LINE COLUMN): the row or heading there, the
+path of the heading or of the row's group, which of the item's lines it
+is, the line's number and the column."
   (save-excursion
     (goto-char position)
     (let* ((item (get-text-property (line-beginning-position) 'portal-terminal-sidebar-item))
-           (start (and item (portal-terminal-sidebar--find item))))
-      (list item
-            (get-text-property (line-beginning-position) 'portal-terminal-sidebar-session)
+           (path (get-text-property (line-beginning-position) 'portal-terminal-sidebar-path))
+           (start (portal-terminal-sidebar--find-item item path)))
+      (list item path
             (if start (1- (count-lines start (line-end-position))) 0)
             (line-number-at-pos)
             (current-column)))))
 
 (defun portal-terminal-sidebar--go-to (place)
   "Move to PLACE, as `portal-terminal-sidebar--place' gave it, and return point.
-A row folded away gives its session's heading, and an item gone the
-line of the same number."
-  (pcase-let* ((`(,item ,session ,offset ,line ,column) place)
-               (start (or (and item (portal-terminal-sidebar--find item))
-                          (and session (portal-terminal-sidebar--find (cons 'session session))))))
+An item folded away gives the heading that hides it, and an item gone
+the line of the same number."
+  (pcase-let* ((`(,item ,path ,offset ,line ,column) place)
+               (start (or (portal-terminal-sidebar--find-item item path)
+                          (cl-loop for end downfrom (length path) to 1
+                                   thereis (portal-terminal-sidebar--find-heading
+                                            (seq-take path end))))))
     (if (not start)
         (progn (goto-char (point-min))
                (forward-line (1- line)))
@@ -567,14 +805,14 @@ window used last (its original buffer while previewing)."
 
 (defun portal-terminal-sidebar--highlight ()
   "Mark the row of the terminal in use in the current buffer, the sidebar.
-A row folded away marks its session's heading."
+A row folded away marks the heading that hides it."
   (mapc #'delete-overlay portal-terminal-sidebar--bar-overlays)
   (setq portal-terminal-sidebar--bar-overlays nil)
   (let* ((buffer (portal-terminal-sidebar--in-use))
          (start (and buffer
                      (or (portal-terminal-sidebar--find buffer)
-                         (when-let* ((session (buffer-local-value 'portal-rex-session-id buffer)))
-                           (portal-terminal-sidebar--find (cons 'session session)))))))
+                         (when-let* ((path (alist-get buffer portal-terminal-sidebar--hidden)))
+                           (portal-terminal-sidebar--find-heading path))))))
     (unless (overlayp portal-terminal-sidebar--overlay)
       (setq portal-terminal-sidebar--overlay (make-overlay (point-min) (point-min)))
       (overlay-put portal-terminal-sidebar--overlay 'face 'portal-terminal-sidebar-current)
@@ -758,14 +996,26 @@ it, it is drawn once one does."
   (when-let* ((sidebar (get-buffer portal-terminal-sidebar--name)))
     (assq buffer (buffer-local-value 'portal-terminal-sidebar--drawn sidebar))))
 
+(defun portal-terminal-sidebar-refresh (&rest _)
+  "Draw the sidebar afresh soon, as a change Portal follows does.
+For a sidebar whose entries or rows show what Portal does not follow,
+such as the time: call it when that changes, from a timer or a hook.
+It is drawn at most once in a tenth of a second, and only while a
+window shows it; hidden, it is drawn when it is shown again."
+  (portal-terminal-sidebar--schedule))
+
 (defun portal-terminal-sidebar--terminal-changed (_state)
-  "Draw the sidebar afresh if this terminal is new to it or its program changed.
-On `portal-terminal--changed-functions', which also runs as a terminal
-starts."
+  "Draw the sidebar afresh if this terminal is new to it or its row changed.
+So it does for a new project, directory or program, which its entries
+may group or choose by.  On `portal-terminal--changed-functions', which
+also runs as a terminal starts."
   (unless portal-terminal--quick-root
     (let ((entry (portal-terminal-sidebar--drawn-entry (current-buffer))))
-      (unless (and entry (equal (nth 2 entry)
-                                (portal-terminal-sidebar--program (current-buffer))))
+      (unless (and entry
+                   (equal-including-properties (cdr entry)
+                          (portal-terminal-sidebar--facts
+                           (current-buffer)
+                           (and (nth 2 entry) (portal-terminal-sidebar--row (current-buffer))))))
         (portal-terminal-sidebar--schedule)))))
 
 (defun portal-terminal-sidebar--view-closed ()
@@ -828,6 +1078,15 @@ On its `kill-buffer-hook' and `change-major-mode-hook'."
   "Return PROPERTY of the line at point."
   (get-text-property (line-beginning-position) property))
 
+(defun portal-terminal-sidebar-entry-at-point ()
+  "Return the entry on the sidebar's line at point, or nil.
+That is the terminal's buffer of a row, or the KEY of a group's heading,
+as `portal-terminal-sidebar-entries-function' gave them: for a command
+of your own, bound in `portal-terminal-sidebar-mode-map'.  On a line
+that is neither, or outside the sidebar, nil."
+  (and (derived-mode-p 'portal-terminal-sidebar-mode)
+       (portal-terminal-sidebar--at 'portal-terminal-sidebar-item)))
+
 (defun portal-terminal-sidebar--terminal ()
   "Return the live terminal's buffer on the current line, or signal a user error."
   (let ((buffer (portal-terminal-sidebar--at 'portal-terminal-sidebar-item)))
@@ -844,11 +1103,11 @@ Return the window that was selected."
         (select-window window)))))
 
 (defun portal-terminal-sidebar-visit ()
-  "Select the terminal on the current line, or fold the session on it.
+  "Select the terminal on the current line, or fold the group on it.
 The terminal opens as the pickers open one: from the side window, in
 the window used last."
   (interactive nil portal-terminal-sidebar-mode)
-  (if (eq (car-safe (portal-terminal-sidebar--at 'portal-terminal-sidebar-item)) 'session)
+  (if (memq (portal-terminal-sidebar--at 'portal-terminal-sidebar-heading) '(open folded))
       (portal-terminal-sidebar-toggle-fold)
     (let ((buffer (portal-terminal-sidebar--terminal)))
       (portal-terminal-sidebar--preview-restore)
@@ -856,7 +1115,7 @@ the window used last."
       (portal-terminal--visit buffer))))
 
 (defun portal-terminal-sidebar-click (event)
-  "Visit the terminal clicked on, or fold the session, as \\`RET' does.
+  "Visit the terminal clicked on, or fold the group, as \\`RET' does.
 EVENT is the click."
   (interactive "e" portal-terminal-sidebar-mode)
   (mouse-set-point event)
@@ -891,32 +1150,53 @@ shows it, without selecting it."
   (quit-window))
 
 (defun portal-terminal-sidebar-toggle-fold ()
-  "Fold the Rex session whose heading is on the current line, or unfold it.
-A folded session's blocks are left out, and its heading shows the mark
-of its most urgent block and how many blocks it has."
+  "Fold the group whose heading is on the current line, or unfold it.
+A folded group's entries are left out, and its heading shows how many
+terminals it has and the mark of the most urgent.  The group stays as
+it is toggled, by its path, whatever its heading's `:folded' says, until
+Emacs ends."
   (interactive nil portal-terminal-sidebar-mode)
-  (let ((item (portal-terminal-sidebar--at 'portal-terminal-sidebar-item)))
-    (unless (eq (car-safe item) 'session)
-      (user-error "Not on the heading of a session"))
-    (setq portal-terminal-sidebar--folded
-          (if (member (cdr item) portal-terminal-sidebar--folded)
-              (delete (cdr item) portal-terminal-sidebar--folded)
-            (cons (cdr item) portal-terminal-sidebar--folded)))
+  (let ((state (portal-terminal-sidebar--at 'portal-terminal-sidebar-heading)))
+    (unless (memq state '(open folded))
+      (user-error "Not on the heading of a group"))
+    (setf (alist-get (portal-terminal-sidebar--at 'portal-terminal-sidebar-path)
+                     portal-terminal-sidebar--folded nil nil #'equal)
+          (if (eq state 'folded) 'unfolded 'folded))
     (portal-terminal-sidebar--refresh)))
 
+(defun portal-terminal-sidebar--session-connection (id)
+  "Return the connection to the Rex server that has the session ID, or nil."
+  (seq-find (lambda (connection)
+              (seq-find (lambda (session) (equal (plist-get session :session_id) id))
+                        (portal-rex-connection-sessions connection)))
+            portal-rex--connections))
+
 (defun portal-terminal-sidebar-new ()
-  "Start a terminal in the session of the current line, in the window used last.
-On a session's heading or one of its blocks, it is a block of that
-session; on one of Portal's own terminals, or no terminal, one of
-Portal's own.  It starts in the directory of that window's buffer."
+  "Start a terminal beside the current line's, in the window used last.
+On a Rex block's row, it is a block of the same session; on a row of
+one of Portal's own terminals, or on no row, one of Portal's own.  On a
+heading whose key is (session . ID), as the default entries' are, it is
+a block of that Rex session.  On another heading, a group of the
+entries' own, it is as on the first row under it, folded or not, and
+one of Portal's own when there is none; on a title, the heading of a
+server, it says it cannot.  The terminal starts in the directory of the
+buffer of the window used last: a command of your own, bound in its
+place, can choose otherwise with `portal-terminal-sidebar-entry-at-point'."
   (interactive nil portal-terminal-sidebar-mode)
-  (let ((connection (portal-terminal-sidebar--at 'portal-terminal-sidebar-connection))
-        (session-id (portal-terminal-sidebar--at 'portal-terminal-sidebar-session)))
-    (when (eq (car-safe (portal-terminal-sidebar--at 'portal-terminal-sidebar-item)) 'server)
-      (user-error "Not in a session: start a terminal from a session's heading"))
+  (let* ((entry (portal-terminal-sidebar--at 'portal-terminal-sidebar-item))
+         (heading (portal-terminal-sidebar--at 'portal-terminal-sidebar-heading))
+         (session-id (and heading (eq (car-safe entry) 'session) (cdr entry)))
+         (connection (and session-id (portal-terminal-sidebar--session-connection session-id)))
+         (row (if heading (portal-terminal-sidebar--at 'portal-terminal-sidebar-first) entry)))
+    (unless connection
+      (when (eq heading 'fixed)
+        (user-error "Not in a session: start a terminal from a session's heading"))
+      (when (buffer-live-p row)
+        (setq connection (buffer-local-value 'portal-rex-block-connection row)
+              session-id (buffer-local-value 'portal-rex-session-id row))))
     (portal-terminal-sidebar--preview-restore)
     (portal-terminal-sidebar--leave)
-    (if session-id
+    (if connection
         (portal-rex-new-terminal connection session-id)
       (portal-terminal-new))))
 
@@ -955,14 +1235,17 @@ Does nothing when `portal-terminal-sidebar-evil-keys' is nil."
   (portal-terminal-sidebar--setup-evil))
 
 (define-derived-mode portal-terminal-sidebar-mode special-mode "Terminals"
-  "The sidebar of terminals: every terminal, grouped by Rex session.
-Each Rex session has a heading, in the server's order, and its blocks
-under it in the order they were made; Portal's own terminals follow,
-with no heading.  A row starts with its program's icon and its name,
-and ends with the mark of what its program is doing; a program without
-an icon has its initial there and its name at the right.  A blocked or
-failed row has a second line with what its program said.  Rows keep
-their places whatever their status.
+  "The sidebar of terminals: a list of terminals, in groups.
+By default every terminal is listed, grouped by Rex session: each
+session has a heading, in the server's order, and its blocks under it
+in the order they were made; Portal's own terminals follow, with no
+heading.  A row starts with its program's icon and its name, and ends
+with the mark of what its program is doing; a program without an icon
+has its initial there and its name at the right.  A blocked or failed
+row has a second line with what its program said.  Rows keep their
+places whatever their status.  `portal-terminal-sidebar-entries-function'
+and `portal-terminal-sidebar-row-function' change what is listed, how,
+and what a row says.
 The row of the terminal in use is highlighted.  The sidebar is drawn
 afresh as the terminals change while a window shows it, and by \\[revert-buffer].
 
@@ -1011,12 +1294,13 @@ afresh as the terminals change while a window shows it, and by \\[revert-buffer]
 ;;;###autoload
 (defun portal-terminal-sidebar ()
   "Show the sidebar of terminals, or hide it if the selected frame shows it.
-The selected window stays selected.  The sidebar lists every terminal,
-the blocks of each Rex session under its heading, then Portal's own
-terminals, and keeps itself current; `portal-terminal-sidebar-select'
-selects it.  It is shown with `portal-terminal-sidebar-display-action',
-by default a side window on the left, `portal-terminal-sidebar-width'
-columns wide."
+The selected window stays selected.  The sidebar lists the terminals
+`portal-terminal-sidebar-entries-function' gives, by default every
+terminal, the blocks of each Rex session under its heading, then
+Portal's own terminals, and keeps itself current;
+`portal-terminal-sidebar-select' selects it.  It is shown with
+`portal-terminal-sidebar-display-action', by default a side window on
+the left, `portal-terminal-sidebar-width' columns wide."
   (interactive)
   (if-let* ((windows (portal-terminal-sidebar--windows)))
       (let ((selected (selected-window)))
