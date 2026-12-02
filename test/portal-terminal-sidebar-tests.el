@@ -308,6 +308,40 @@ as `face-font' gives it; a character not in it has no font."
           (should (equal (seq-take (portal-sidebar-test--rows) 3)
                          '("C agent claude-code ⋯" "Z shell zsh" "\uEC81 other"))))))))
 
+(ert-deftest portal-terminal-sidebar-names-versioned-installers-and-antigravity ()
+  ;; Native installers that put version-numbered binaries under
+  ;; `<name>/versions/<version>' (like Claude Code) resolve to `<name>',
+  ;; and Antigravity has default icons and faces under both `antigravity'
+  ;; and `agy'.
+  (portal-sidebar-test--environment
+    (let* ((nerd "-*-JetBrainsMono Nerd Font-regular-normal-normal-*-13-*-*-*-m-0-iso10646-1")
+           (claude (portal-sidebar-test--open "one/app" "claude"))
+           (agy (portal-sidebar-test--open "one/app" "agy"))
+           (antigravity (portal-sidebar-test--open "one/app" "antigravity")))
+      (portal-fake-native-report (buffer-local-value 'portal-view--target claude)
+                                 :program "/Users/test/.local/share/claude/versions/2.1.333")
+      (portal-fake-native-report (buffer-local-value 'portal-view--target agy)
+                                 :program "/opt/bin/agy")
+      (portal-fake-native-report (buffer-local-value 'portal-view--target antigravity)
+                                 :program "/Users/test/.local/share/mise/installs/antigravity-cli/1.5.13/antigravity")
+      (should (equal (portal-terminal-sidebar--program claude) "claude"))
+      (should (equal (portal-terminal-sidebar--program agy) "agy"))
+      (should (equal (portal-terminal-sidebar--program antigravity) "antigravity"))
+      (portal-sidebar-test--with-fonts `((#xEC82 . ,nerd) (#xEC21 . ,nerd))
+        (portal-terminal-sidebar)
+        (should (equal (portal-sidebar-test--rows)
+                       '("\uEC82 claude" "\uEC21 agy" "\uEC21 antigravity")))
+        (with-current-buffer portal-terminal-sidebar--name
+          (goto-char (point-min))
+          (should (equal (get-text-property (1+ (line-beginning-position)) 'face)
+                         (cdr (assoc "claude" portal-terminal-sidebar-program-faces))))
+          (forward-line 1)
+          (should (equal (get-text-property (1+ (line-beginning-position)) 'face)
+                         (cdr (assoc "agy" portal-terminal-sidebar-program-faces))))
+          (forward-line 1)
+          (should (equal (get-text-property (1+ (line-beginning-position)) 'face)
+                         (cdr (assoc "antigravity" portal-terminal-sidebar-program-faces)))))))))
+
 (ert-deftest portal-terminal-sidebar-uses-an-icon-only-where-every-frame-draws-it ()
   ;; The sidebar is one buffer on every frame that shows it: an icon one
   ;; of them has no Nerd Font for is used on none.

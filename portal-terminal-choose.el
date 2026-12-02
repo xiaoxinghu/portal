@@ -176,8 +176,7 @@ foreground, by its file name, and whether it is quick or has exited."
   (when-let* ((entry (and (bufferp buffer) (portal-terminal-metadata buffer))))
     (let ((said (portal-terminal--status-said
                  (gethash buffer portal-terminal--listed-statuses (plist-get entry :status))))
-          (facts (delq nil (list (and (plist-get entry :program)
-                                      (file-name-nondirectory (plist-get entry :program)))
+          (facts (delq nil (list (portal-terminal--program-name (plist-get entry :program))
                                  (and (plist-get entry :quick) "quick")
                                  (and (plist-get entry :exited) "exited")))))
       (when (or said facts)

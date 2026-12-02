@@ -308,10 +308,10 @@ default).
 
 `portal-terminal-sidebar-program-icons` maps a program to its icon, a string,
 and `portal-terminal-sidebar-program-faces` maps a program to its icon's face
-or color (brand colors out of the box for Claude Code, Codex, Copilot, tmux,
-Neovim, Vim and Emacs; plain shells stay in the default face).
+or color (brand colors out of the box for Claude Code, Codex, Copilot,
+Antigravity, tmux, Neovim, Vim and Emacs; plain shells stay in the default face).
 Out of the box they are the Nerd Fonts' glyphs for Claude Code, Codex, Copilot,
-pi, zsh, bash, fish, tmux, Neovim, Vim and Emacs; Claude's and OpenAI's came
+Antigravity, pi, zsh, bash, fish, tmux, Neovim, Vim and Emacs; Claude's and OpenAI's came
 with Nerd Fonts 3.5. An icon is used only when every frame that shows the
 sidebar draws it as meant, each icon checked on its own: every character needs a font, and a
 private-use character, which any font may draw as something else, a font

@@ -461,4 +461,12 @@ That is (TERMINALS COLLECTION): TERMINALS as (STRING . BUFFER), in order."
         (should-not asked)
         (should-not (portal-view-buffers))))))
 
+(ert-deftest portal-terminal-choose-names-versioned-program-paths ()
+  (portal-choose-test--environment
+    (let ((buffer (portal-choose-test--open "one/app")))
+      (portal-fake-native-report (buffer-local-value 'portal-view--target buffer)
+                                 :program "/Users/test/.local/share/claude/versions/2.1.333")
+      (should (equal (substring-no-properties (portal-terminal--annotation buffer))
+                     "  claude")))))
+
 ;;; portal-terminal-choose-tests.el ends here
