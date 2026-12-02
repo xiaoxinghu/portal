@@ -170,9 +170,11 @@ same CPU by name, `-march=x86-64` or `-march=armv8-a`. Both link with
 `--as-needed`, so they need only the libraries they call: Debian's
 pkg-config names `wpe-1.0` for WPE WebKit, whose library Arch does not
 install. The host contains the Bun that compiled it, so the x86-64 job
-compiles it with Bun's build for any x86-64 CPU,
+compiles it with Bun's baseline build,
 `PORTAL_BUN_PLATFORM=linux-x64-baseline`, not the AVX2 one
-`tools/resolve-bun.sh` would choose there. The x86-64 runner's GCC assumes
+`tools/resolve-bun.sh` would choose there. Even that one needs Nehalem's
+SSE4.2 and POPCNT, x86-64-v2, as every x86-64 Bun does: on x86-64 the
+host's floor is that, not the baseline of the rest. The x86-64 runner's GCC assumes
 x86-64-v3, and its glibc is built for that and marks every executable
 linked there as needing it, so the jobs' Emacs 31.1 is built in a stock
 `ubuntu:26.04` container, with pgtk, and cached; it runs in the Debian
@@ -190,8 +192,8 @@ then loads the module and starts Ghostty and the app host there. It does
 that again in a stock `ubuntu:26.04` container, without WPE WebKit, with
 the libraries of Ubuntu's own pgtk Emacs, and then on a CPU of the
 baseline that QEMU emulates there, `qemu64` or `cortex-a53`, where an
-instruction beyond it would stop Emacs, and starts the app host on that
-CPU too; the emulated CPU must first refuse a program of one newer
+instruction beyond it would stop Emacs, and starts the app host on its
+own floor's, `Nehalem` or `cortex-a53`; the emulated CPU must first refuse a program of one newer
 instruction. Not on the runner's own system: the x86-64 image's glibc is
 built for x86-64-v3, and its loader stops on an older CPU before any
 program starts. `readelf`'s own account of the binaries is

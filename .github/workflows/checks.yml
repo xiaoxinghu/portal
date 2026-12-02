@@ -360,8 +360,8 @@ jobs:
     # what they made. Neither has Emacs 31.1 with modules: built here with
     # pgtk and cached, it runs in both. Zig at Ghostty's pin builds Ghostty's
     # library for a target, the floor's glibc and a baseline CPU; the module
-    # is compiled for that CPU by name too, the app host with Bun's build
-    # for any CPU of its kind, and Emacs in a stock Ubuntu container: the
+    # is compiled for that CPU by name too, the app host with Bun's oldest
+    # build (on x86-64 Nehalem's), and Emacs in a stock Ubuntu container: the
     # x86-64 runner's GCC assumes x86-64-v3, and its glibc is built for it.
     # No graphical checks: Linux renders are not checked here.
     strategy:
@@ -378,6 +378,9 @@ jobs:
             # x86-64 as AMD64 first was, with SSE2 and no later extension.
             qemu: qemu-x86_64
             qemu-cpu: qemu64
+            # The app host's: Bun's builds for x86-64, its baseline one too,
+            # need Nehalem's SSE4.2 and POPCNT, x86-64-v2.
+            qemu-host-cpu: Nehalem
             # The host contains the Bun that compiled it: the one without
             # AVX2, which tools/resolve-bun.sh would not choose on the runner.
             bun-platform: linux-x64-baseline
@@ -390,6 +393,7 @@ jobs:
             # Armv8.0-A, with none of the later atomics, SVE or the like.
             qemu: qemu-aarch64
             qemu-cpu: cortex-a53
+            qemu-host-cpu: cortex-a53
             # Bun's only build for Arm, which tools/resolve-bun.sh chooses.
             bun-platform: ''
     name: linux (${{ matrix.target }})
@@ -747,10 +751,11 @@ jobs:
 
       # The same bits on Ubuntu 26.04 as its archive installs it, in a
       # container without WPE WebKit, and then on an emulated CPU of the
-      # archive's baseline, where an instruction beyond it stops Emacs or the
-      # app host. QEMU emulates the one program it starts, and what that one
-      # starts runs on the real CPU: the host is started on the emulated CPU
-      # through a script that runs it there. Not on the runner's own system:
+      # archive's baseline, where an instruction beyond it stops Emacs. The
+      # app host's own floor is that of Bun's builds, which on x86-64 is
+      # Nehalem, x86-64-v2, not the baseline. QEMU emulates the one program it
+      # starts, and what that one starts runs on the real CPU: the host is
+      # started on its emulated CPU through a script that runs it there. Not on the runner's own system:
       # the x86-64 image's glibc is built for x86-64-v3, and its loader stops
       # on a CPU older than Haswell before any program starts. First a
       # program of one newer instruction, which the runner's CPU has: the
@@ -759,6 +764,7 @@ jobs:
         env:
           QEMU: ${{ matrix.qemu }}
           QEMU_CPU: ${{ matrix.qemu-cpu }}
+          QEMU_HOST_CPU: ${{ matrix.qemu-host-cpu }}
         run: |
           export PORTAL_TEST_LOGS=$PORTAL_TEST_LOGS/runtime
           unpacked=$RUNNER_TEMP/unpacked/portal
@@ -788,7 +794,7 @@ jobs:
               tee -a "$PORTAL_TEST_LOGS/runtime.log"
           # Emacs's libraries come from Ubuntu's pgtk Emacs, as a user's would.
           docker run --rm -v "$RUNNER_TEMP:$RUNNER_TEMP" -v "$PWD:$PWD" -w "$PWD" \
-              -e EMACS -e QEMU -e QEMU_CPU -e unpacked="$unpacked" -e newer="$RUNNER_TEMP/newer" \
+              -e EMACS -e QEMU -e QEMU_CPU -e QEMU_HOST_CPU -e unpacked="$unpacked" -e newer="$RUNNER_TEMP/newer" \
               "$UBUNTU_IMAGE" bash -euo pipefail -c '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -q >/dev/null
@@ -812,10 +818,10 @@ jobs:
             "$QEMU" -cpu "$QEMU_CPU" /bin/true
             "$QEMU" -cpu "$QEMU_CPU" "$emacs" "${probe[@]}"
             host=$(mktemp)
-            printf "#!/bin/sh\nexec %s -cpu %s %s\n" "$QEMU" "$QEMU_CPU" "$unpacked/portal-host" \
-                >"$host"
+            printf "#!/bin/sh\nexec %s -cpu %s %s\n" "$QEMU" "$QEMU_HOST_CPU" \
+                "$unpacked/portal-host" >"$host"
             chmod +x "$host"
-            echo "The app host on an emulated $QEMU_CPU:"
+            echo "The app host on an emulated $QEMU_HOST_CPU:"
             "$emacs" --batch -Q -l portal-build.el --eval "(portal-build--probe-host \"$host\")"
           ' 2>&1 | tee -a "$PORTAL_TEST_LOGS/runtime.log"
           {

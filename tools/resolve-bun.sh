@@ -11,9 +11,9 @@
 # Steps 2 and 3 take the manifest's build for this machine: on x86-64, the
 # AVX2 one where the CPU has AVX2 and the baseline one where it does not.
 # PORTAL_BUN_PLATFORM names another of the manifest's builds, such as
-# linux-x64-baseline for a host that must run on any x86-64 CPU: the host
-# contains the Bun that compiled it, and a release's runs everywhere its
-# runtime does.
+# linux-x64-baseline for a host that must run without AVX2: the host
+# contains the Bun that compiled it, and a release's must run on more CPUs
+# than its builder's.
 # A bun on PATH is never taken: the host compiles Bun into itself, and the
 # Bun it ships is the one the release's manifest names.
 # A compatible Bun has Bun.markdown.html and is at least the pinned version.

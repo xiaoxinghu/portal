@@ -148,7 +148,7 @@ class ResolveBunTests(unittest.TestCase):
 
     def test_a_named_platform_replaces_the_machines(self):
         # A release's x86-64 host is compiled with the baseline Bun, which
-        # runs on any x86-64 CPU, even on a builder whose CPU has AVX2.
+        # runs without AVX2, even on a builder whose CPU has AVX2.
         chosen = self.resolve(PORTAL_BUN_PLATFORM="linux-x64-baseline")
         self.assertEqual(chosen.returncode, 0, chosen.stderr)
         self.assertIn("PORTAL_BUN_PLATFORM chooses Bun's linux-x64-baseline build",

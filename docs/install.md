@@ -286,7 +286,11 @@ download installs all the same, terminals, Rex blocks and the app host
 work, and a web view fails, saying what to install; install it and the
 next web view opens, with no new download. Archives of releases before
 the web views joined them hold neither, and a web view from one says so.
-Neither archive needs a compiler, CMake, Zig or Bun. [Supported
+Neither archive needs a compiler, CMake, Zig or Bun. The x86-64 archive's
+app host is Bun's, which needs an x86-64-v2 CPU, with SSE4.2 and POPCNT:
+every Intel CPU since Nehalem (2008) and AMD's since Bulldozer (2011). The
+rest of the archive runs on any x86-64 CPU, but the install starts the host
+to check it, so on an older one it fails, and `M-x portal-build` remains. [Supported
 platforms](platforms.md#the-downloaded-runtime) says where each has run. The
 Emacs process chooses, not the
 distribution or the desktop: its CPU and C library, from

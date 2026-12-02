@@ -460,7 +460,8 @@ manifest names. `PORTAL_BUN_DOWNLOAD=0` disables the download. The pinned
 Bun is the manifest's build for this machine, on x86-64 the AVX2 one where
 the CPU has AVX2; `PORTAL_BUN_PLATFORM` names another of the manifest's
 builds, as the Linux runtime archive's x86-64 build does with
-`linux-x64-baseline`, so that its host runs on any x86-64 CPU. A
+`linux-x64-baseline`, so that its host runs without AVX2 (Bun's baseline
+still needs x86-64-v2). A
 `-DBUN=/absolute/path/to/bun` argument is an explicit choice, like `BUN`.
 Plain `cmake` asks `tools/resolve-bun.sh` too, records its choice, and
 chooses again if that file disappears; run `cmake --fresh --preset dev` to
