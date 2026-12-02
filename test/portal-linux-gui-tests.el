@@ -213,13 +213,14 @@ A position is in the desktop's own pixels, which are Emacs's."
   (should (portal--input portal-linux-gui--target "focus"))
   (portal-linux-gui--wait (lambda () (portal-linux-gui--get :focused))))
 
-(defun portal-linux-gui--handoff ()
-  "Read the handoff of a chord the view's app did not use, and run its command."
+(defun portal-linux-gui--handoff (&optional expected)
+  "Read the handoff of a chord the view's app did not use, and run its command.
+EXPECTED names the event type, defaulting to `portal-input-key'."
   (let ((event (aref (with-timeout (5 (ert-fail "No chord reached Emacs"))
                        (read-key-sequence-vector nil))
                      0)))
     (ert-info ((format "Received: %S" event))
-      (should (eq (car-safe event) 'portal-input-key)))
+      (should (eq (car-safe event) (or expected 'portal-input-key))))
     (with-timeout (5 (ert-fail "The chord's command stalled"))
       (portal-input--dispatch event))))
 
@@ -548,7 +549,7 @@ A position is in the desktop's own pixels, which are Emacs's."
     (let ((portal-linux-gui--ran nil))
       (portal-linux-gui--type "-M" "alt" "-k" "x" "-m" "alt"
                               "portal-linux-gui--mark" "-k" "Return")
-      (portal-linux-gui--handoff)
+      (portal-linux-gui--handoff 'portal-input-binding)
       (should portal-linux-gui--ran))
     (portal-linux-gui--wait (lambda () (portal-linux-gui--get :focused)))
     (should (equal (portal-linux-gui--get :text) ""))))

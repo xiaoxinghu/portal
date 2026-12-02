@@ -154,8 +154,7 @@ pointer and the wheel; and in Emacsen of their own a page drawn in memory
 and a web view where WPE WebKit's library cannot be opened. `sh
 test/linux-follow.sh page` found no frame out of place in a recording of
 1,197 frames. A touchpad, a screen at 120 Hz and a real input method have
-not been tried, nor any web primitive beyond loading a page and its
-history. YouTube's player stops with an error about half a minute into a
+not been tried. YouTube's player stops with an error about half a minute into a
 video in about half the runs in a pane, where WPE WebKit's own MiniBrowser
 plays.
 
