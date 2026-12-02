@@ -355,6 +355,7 @@ afresh at once if anything changed meanwhile. It asks the server nothing.
 | `C-o` | Show it in the window used last, staying in the sidebar | |
 | `TAB` | | Fold or unfold the session |
 | `c` | A new terminal: a block in the row's session, or one of Portal's own from one of theirs | A new block in the session |
+| `D` | End this terminal (including its Rex block, if any), staying in the sidebar; obeys `portal-terminal-confirm-kill` | No action |
 | `g`, `q` | Draw afresh; hide the sidebar | The same |
 
 A folded session's rows are left out; its heading ends with how many blocks it has
@@ -369,9 +370,19 @@ target, so Embark's actions rename it, set its project or end it.
 `M-x portal-terminal-sidebar-select` selects the sidebar, showing it first.
 Portal binds neither command to a key. When Evil is loaded, the sidebar starts
 in normal state with `RET`, `TAB`, `<mouse-2>` (for clicks), `o`, `C-o`, `c`,
-`gr` and `q` bound while leaving Evil's motions and leader alone; set
+`D`, `gr` and `q` bound while leaving Evil's motions and leader alone; set
 `portal-terminal-sidebar-evil-keys` to nil before loading to leave Evil
-untouched.
+untouched. These are defaults. For example, to move kill from `D` to `X`
+in both the ordinary sidebar map and Evil normal state:
+
+```elisp
+(with-eval-after-load 'portal-terminal-sidebar
+  (keymap-unset portal-terminal-sidebar-mode-map "D")
+  (keymap-set portal-terminal-sidebar-mode-map "X" #'portal-terminal-sidebar-kill)
+  (with-eval-after-load 'evil
+    (evil-define-key 'normal portal-terminal-sidebar-mode-map
+      "D" nil "X" #'portal-terminal-sidebar-kill)))
+```
 
 The sidebar is shown by `display-buffer` with
 `portal-terminal-sidebar-display-action`: a side window on the left whose width
