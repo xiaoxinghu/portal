@@ -489,6 +489,35 @@ as `face-font' gives it; a character not in it has no font."
         (should-error (portal-terminal-sidebar-visit) :type 'user-error)
         (should-error (portal-terminal-sidebar-toggle-fold) :type 'user-error)))))
 
+(ert-deftest portal-terminal-sidebar-kills-only-the-row-at-point ()
+  (portal-sidebar-test--environment
+    (let* ((main (selected-window))
+           (target (portal-sidebar-test--open "one/app" "target"))
+           (other (portal-sidebar-test--open "two/app" "other"))
+           (portal-terminal-sidebar-entries-function
+            (lambda () `((group (:label "Group") ,@(portal-terminal-buffers))))))
+      (portal-terminal-sidebar-select)
+      (let ((sidebar (selected-window))
+            (kill-row (key-binding "D")))
+        (portal-sidebar-test--on "Group")
+        (should-error (call-interactively kill-row) :type 'user-error)
+        (portal-sidebar-test--on "target")
+        (portal-terminal-sidebar--post-command)
+        (should (eq (window-buffer main) target))
+        ;; A refused kill leaves both the row and its terminal alive.
+        (with-current-buffer target (add-hook 'kill-buffer-query-functions #'ignore nil t))
+        (call-interactively kill-row)
+        (should (buffer-live-p target))
+        (with-current-buffer target (remove-hook 'kill-buffer-query-functions #'ignore t))
+        (portal-terminal-sidebar--post-command)
+        (should (eq (window-buffer main) target))
+        (call-interactively kill-row)
+        (should-not (buffer-live-p target))
+        (should (eq (selected-window) sidebar))
+        (should (eq (window-buffer main) other))
+        (portal-sidebar-test--settle)
+        (should (equal (portal-sidebar-test--rows) '("Group" "other")))))))
+
 (ert-deftest portal-terminal-sidebar-highlights-the-terminal-in-use ()
   (portal-sidebar-test--environment
     (let* ((first (portal-sidebar-test--open "one/app" "first"))
@@ -665,6 +694,7 @@ as `face-font' gives it; a character not in it has no font."
           (should (eq (plist-get pairs "o" #'equal) #'portal-terminal-sidebar-visit-other-window))
           (should (eq (plist-get pairs (kbd "C-o") #'equal) #'portal-terminal-sidebar-display))
           (should (eq (plist-get pairs "c" #'equal) #'portal-terminal-sidebar-new))
+          (should (eq (plist-get pairs "D" #'equal) #'portal-terminal-sidebar-kill))
           (should (eq (plist-get pairs "gr" #'equal) #'revert-buffer))
           (should (eq (plist-get pairs "q" #'equal) #'portal-terminal-sidebar-quit)))))))
 

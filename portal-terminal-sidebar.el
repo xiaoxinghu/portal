@@ -1165,6 +1165,15 @@ shows it, without selecting it."
       (unwind-protect (portal-terminal--visit buffer)
         (select-window sidebar)))))
 
+(defun portal-terminal-sidebar-kill ()
+  "End the terminal on the current row, staying in the sidebar.
+Killing its buffer ends the local terminal or Rex block, asking first
+as `portal-terminal-confirm-kill' specifies."
+  (interactive nil portal-terminal-sidebar-mode)
+  (let ((buffer (portal-terminal-sidebar--terminal)))
+    (portal-terminal-sidebar--preview-restore)
+    (kill-buffer buffer)))
+
 (defun portal-terminal-sidebar-quit ()
   "Hide the sidebar, restoring any previewed buffer in the main window."
   (interactive nil portal-terminal-sidebar-mode)
@@ -1229,6 +1238,7 @@ place, can choose otherwise with `portal-terminal-sidebar-entry-at-point'."
   "o" #'portal-terminal-sidebar-visit-other-window
   "C-o" #'portal-terminal-sidebar-display
   "c" #'portal-terminal-sidebar-new
+  "D" #'portal-terminal-sidebar-kill
   "q" #'portal-terminal-sidebar-quit
   "n" #'next-line
   "p" #'previous-line
@@ -1250,6 +1260,7 @@ Does nothing when `portal-terminal-sidebar-evil-keys' is nil."
       "o" #'portal-terminal-sidebar-visit-other-window
       (kbd "C-o") #'portal-terminal-sidebar-display
       "c" #'portal-terminal-sidebar-new
+      "D" #'portal-terminal-sidebar-kill
       "gr" #'revert-buffer
       "q" #'portal-terminal-sidebar-quit)))
 
