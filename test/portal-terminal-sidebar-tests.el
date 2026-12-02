@@ -15,7 +15,7 @@
 ;; folding and updates from a server's events are in test/portal-rex-tests.el,
 ;; against the fake Rex server.  Batch Emacs does not redisplay, so a test
 ;; runs what redisplay would, `window-size-change-functions', itself, and
-;; waits for the sidebar's timer with `sleep-for'.
+;; flushes any scheduled redraw timer directly.
 
 (defvar portal-sidebar-test--directory nil "This test's temporary directory.")
 
@@ -104,8 +104,11 @@ STATUS holds the other keys of `:status' in `portal-terminal-metadata'."
       (run-hook-with-args 'window-size-change-functions window))))
 
 (defun portal-sidebar-test--settle ()
-  "Let the sidebar's timer run, as Emacs does while it waits for input."
-  (sleep-for 0.25))
+  "Run the sidebar's pending redraw timer, if one is scheduled."
+  (when (timerp portal-terminal-sidebar--timer)
+    (let ((timer portal-terminal-sidebar--timer))
+      (cancel-timer timer)
+      (apply (timer--function timer) (timer--args timer)))))
 
 (ert-deftest portal-terminal-sidebar-lists-portal-terminals-at-the-root ()
   (portal-sidebar-test--environment
