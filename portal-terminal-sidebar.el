@@ -102,6 +102,7 @@ overrides this option locally in the sidebar buffer."
   '(("claude" . "\uEC82") ("claude-code" . "\uEC82") ; nf-cod-claude
     ("codex" . "\uEC81")                             ; nf-cod-openai
     ("copilot" . "\uEC1E")                           ; nf-cod-copilot
+    ("antigravity" . "\uEC21") ("agy" . "\uEC21")    ; nf-cod-sparkle_filled
     ("pi" . "\U000F03FF")                            ; nf-md-pi
     ("zsh" . "\uEA85")                               ; nf-cod-terminal
     ("bash" . "\uEBCA")                              ; nf-cod-terminal_bash
@@ -128,6 +129,8 @@ are Nerd Fonts': Claude's and OpenAI's came with 3.5."
     ("claude-code" . (:foreground "#D97757"))
     ("codex" . (:foreground "#10A37F"))
     ("copilot" . (:foreground "#8A50D8"))
+    ("antigravity" . (:foreground "#4285F4"))
+    ("agy" . (:foreground "#4285F4"))
     ("tmux" . (:foreground "#1BB91F"))
     ("nvim" . (:foreground "#57A143"))
     ("vim" . (:foreground "#019733"))
@@ -358,11 +361,11 @@ When non-nil, a plist (:window WINDOW :buffer BUFFER :point POS
 
 (defun portal-terminal-sidebar--program (buffer)
   "Return what names the program of terminal BUFFER on its row, or nil.
-That is the app its status reports, else the file name of the program
+That is the app its status reports, else the name of the program
 in its foreground."
   (let ((program (buffer-local-value 'portal-terminal--program buffer)))
     (or (plist-get (buffer-local-value 'portal-terminal--status buffer) :app)
-        (and program (file-name-nondirectory program)))))
+        (portal-terminal--program-name program))))
 
 (defun portal-terminal-sidebar--icons (frames)
   "Return the icons every frame of FRAMES draws as meant.

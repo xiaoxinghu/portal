@@ -322,6 +322,16 @@ for a program that is idle or says nothing.
               :exited portal-terminal--exited :quick (and portal-terminal--quick-root t)
               :status portal-terminal--status)))))
 
+(defun portal-terminal--program-name (program)
+  "Return a short display name for foreground PROGRAM, or nil.
+Usually the file name of PROGRAM; for versioned installers whose
+executable is named by version under `<name>/versions/<version>' (as
+Claude Code's native installer does), return `<name>'."
+  (when (and (stringp program) (not (string-empty-p program)))
+    (if (string-match "/\\([^/]+\\)/versions/[0-9][0-9A-Za-z._+-]*\\'" program)
+        (match-string 1 program)
+      (file-name-nondirectory program))))
+
 (defun portal-terminal--local-directory (path)
   "Return PATH as a directory name if a report of it can be trusted, else nil.
 The terminal engine passes on only reports from this host.  PATH must be
