@@ -451,22 +451,29 @@ of the binary NAME, when this is a Linux machine of its CPU: the runtime's
 must be found in ROOT, and none missing but those OPTIONAL, which the
 system may lack.  The loader binds every symbol too, and must find each
 one, unless an optional library is missing, whose symbols are then not
-there to find."""
+there to find; and every symbol version, which a library it finds has or
+is too old."""
     if not sys.platform.startswith("linux") or platform.machine() != cpu:
         return "; the loader not asked: this is not a Linux machine of its CPU"
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith("LD_")}
     result = subprocess.run(["ldd", "-r", str(root / name)], capture_output=True, text=True,
                             env=environment)
-    where, unbound = {}, []
+    where, unbound, versions = {}, [], []
     for line in (result.stdout + result.stderr).splitlines():
         match = re.match(r"\s*(\S+) => (.*?)(?: \(0x[0-9a-f]+\))?$", line)
         if match:
             where[match.group(1)] = match.group(2)
         elif "undefined symbol:" in line:
-            unbound.append(line.split("undefined symbol:", 1)[1].split()[0])
-    if not where:
+            unbound.append(line.split("undefined symbol:", 1)[1].split()[0].rstrip(","))
+        elif (version := re.search(r": (\S+): version `([^']+)' not found", line)):
+            versions.append(f"{version.group(2)} in {version.group(1)}")
+    # ldd exits 0 though a library or symbol is missing, and not where it
+    # cannot read the binary at all.
+    if result.returncode != 0 or not where:
         raise Refusal(f"ldd cannot read {name}: {result.stderr.strip() or result.stdout.strip()}")
+    if versions:
+        raise Refusal(f"the loader does not find {', '.join(versions)} for {name}")
     missing = [library for library, place in where.items() if place == "not found"]
     absent = [library for library in missing if library in optional]
     missing = [library for library in missing if library not in optional]

@@ -577,8 +577,9 @@ class LoaderTests(unittest.TestCase):
 \t/lib/ld-linux-aarch64.so.1 (0x0000ffff8a5b0000)
 """
 
-    def ask(self, stdout, own, machine="aarch64", system="linux", optional=frozenset()):
-        result = subprocess.CompletedProcess([], 0, stdout, "")
+    def ask(self, stdout, own, machine="aarch64", system="linux", optional=frozenset(),
+            stderr="", status=0):
+        result = subprocess.CompletedProcess([], status, stdout, stderr)
         with mock.patch.object(archive.sys, "platform", system), \
                 mock.patch.object(archive.platform, "machine", return_value=machine), \
                 mock.patch.object(archive.subprocess, "run", return_value=result) as run:
@@ -606,6 +607,29 @@ class LoaderTests(unittest.TestCase):
         with self.assertRaisesRegex(archive.Refusal,
                                     "does not find 1 symbols for portal.so: ghostty_frame_free"):
             self.ask(stdout, own)
+
+    def test_every_symbol_version_is_found(self):
+        # A library the loader finds, but too old: ldd still exits 0.
+        stdout = ("\tlibsoup-3.0.so.0 => /usr/lib/libsoup-3.0.so.0 (0x0000ffff87a00000)\n"
+                  "\tlibWPEWebKit-2.0.so.1 => not found\n"
+                  "\tlibc.so.6 => /usr/lib/libc.so.6 (0x0000ffff87800000)\n"
+                  "undefined symbol: soup_session_new, version LIBSOUP_3_8\t(/runtime/portal.so)\n")
+        stderr = ("/runtime/portal.so: /usr/lib/libsoup-3.0.so.0: "
+                  "version `LIBSOUP_3_8' not found (required by /runtime/portal.so)\n")
+        # Even where an optional library is missing, whose symbols may be.
+        for optional in (frozenset(), {"libWPEWebKit-2.0.so.1"}):
+            with self.assertRaisesRegex(archive.Refusal,
+                                        "does not find LIBSOUP_3_8 in /usr/lib/libsoup-3.0.so.0 "
+                                        "for portal.so"):
+                self.ask(stdout, [], optional=optional, stderr=stderr)
+
+    def test_ldd_must_read_the_binary(self):
+        own = [("libghostty.so", Path("/runtime/ghostty-linux/lib/libghostty.so"))]
+        for stdout, status in (("\tnot a dynamic executable\n", 1),
+                               (self.LDD.format(library="/runtime/ghostty-linux/lib/libghostty.so"),
+                                1)):
+            with self.assertRaisesRegex(archive.Refusal, "ldd cannot read portal.so"):
+                self.ask(stdout, own, status=status)
 
     def test_wpe_webkit_may_be_missing_where_it_is_optional(self):
         # Where WPE WebKit is not installed, the web views' libraries and
