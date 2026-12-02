@@ -332,7 +332,8 @@ class RuntimeArchiveTests(unittest.TestCase):
 
 class LinuxRuntimeArchiveTests(unittest.TestCase):
     """The Linux archives: one per CPU, Ghostty's library and resources
-beside the module, the system's libraries by name."""
+beside the module, the web views and the app host, the system's libraries
+by name."""
     LIBRARY = "ghostty-linux/lib/ghostty-internal.so"
 
     def setUp(self):
@@ -361,6 +362,9 @@ beside the module, the system's libraries by name."""
         self.binary("portal.so", self.module())
         self.binary(self.LIBRARY, self.library())
         (self.build / "ghostty-linux/lib/libghostty.so").symlink_to("ghostty-internal.so")
+        self.binary("portal-web.so", self.web())
+        self.binary("portal-host", self.host())
+        (self.build / "portal-host").chmod(0o755)
         # The loader is asked only on a Linux machine of the archive's CPU,
         # and these binaries are not ones it could load.
         patch = mock.patch.object(archive, "check_loader", return_value="")
@@ -372,6 +376,22 @@ beside the module, the system's libraries by name."""
         fields = {"needed": ("libghostty.so", "libgtk-3.so.0", "libwayland-client.so.0",
                              "libc.so.6"),
                   "runpath": ("$ORIGIN/ghostty-linux/lib",), "x86_isa": 1}
+        return elf(**{**fields, **changes})
+
+    @staticmethod
+    def web(**changes):
+        # As linked with --as-needed against Debian's WPE WebKit: no libwpe-1.0.
+        fields = {"needed": ("libsoup-3.0.so.0", "libWPEWebKit-2.0.so.1", "libgtk-3.so.0",
+                             "libgio-2.0.so.0", "libglib-2.0.so.0", "libEGL.so.1", "libc.so.6"),
+                  "x86_isa": 1}
+        return elf(**{**fields, **changes})
+
+    @staticmethod
+    def host(**changes):
+        # Bun's executable, position-dependent.
+        fields = {"kind": 2, "needed": ("libc.so.6", "ld-linux-x86-64.so.2", "libpthread.so.0",
+                                        "libdl.so.2", "libm.so.6"),
+                  "versions": (("libc.so.6", ("GLIBC_2.2.5", "GLIBC_2.17")),)}
         return elf(**{**fields, **changes})
 
     @staticmethod
@@ -405,7 +425,9 @@ beside the module, the system's libraries by name."""
         with tarfile.open(self.out / entry["name"]) as tar:
             members = {member.name: member for member in tar.getmembers()}
         self.assertEqual({name.split("/")[0] for name in members},
-                         {"licenses", "portal-build.eld", "portal.so", "ghostty-linux"})
+                         {"licenses", "portal-build.eld", "portal.so", "ghostty-linux",
+                          "portal-web.so", "portal-host"})
+        self.assertEqual(members["portal-host"].mode & 0o777, 0o755)
         self.assertEqual(members["ghostty-linux/lib/libghostty.so"].linkname, "ghostty-internal.so")
         for name in ("ghostty-linux", "ghostty-linux/lib", "ghostty-linux/share"):
             self.assertTrue(members[name].isdir(), name)
@@ -427,12 +449,24 @@ beside the module, the system's libraries by name."""
         self.assertIn(f"{self.LIBRARY}: x86_64, no x86-64 level marked, GLIBC_2.43 at most; "
                       "system libraries "
                       "libEGL.so.1, libm.so.6, libc.so.6", report)
+        self.assertIn("portal-web.so: x86_64, x86-64 baseline, GLIBC_2.34 at most; "
+                      "system libraries libsoup-3.0.so.0, libWPEWebKit-2.0.so.1, libgtk-3.so.0",
+                      report)
+        self.assertIn("portal-host: x86_64, no x86-64 level marked, GLIBC_2.17 at most; "
+                      "system libraries libc.so.6, ld-linux-x86-64.so.2, libpthread.so.0",
+                      report)
+        self.assertTrue(os.access(destination / "portal-host", os.X_OK))
 
     def test_one_archive_a_cpu(self):
         self.refused("portal.so is for x86_64, not aarch64", archive.unpack,
                      self.pack("linux-aarch64-gnu"), self.root / "arm")
         self.binary("portal.so", self.module(machine=183))
         self.binary(self.LIBRARY, self.library(machine=183))
+        self.binary("portal-web.so", self.web(machine=183))
+        self.refused("portal-host is for x86_64, not aarch64", archive.unpack,
+                     self.pack("linux-aarch64-gnu"), self.root / "arm")
+        self.binary("portal-host", self.host(machine=183, needed=("libc.so.6",
+                                                                  "ld-linux-aarch64.so.1")))
         archive.unpack(self.pack("linux-aarch64-gnu"), self.root / "arm")
 
     def test_refuses_binaries_that_would_not_run_on_every_claimed_system(self):
@@ -453,13 +487,59 @@ beside the module, the system's libraries by name."""
                 ("portal.so", self.module(x86_isa=1 | 4),
                  "needs x86-64-v3, a newer CPU than the baseline"),
                 ("portal.so", self.module(x86_isa=2), "needs x86-64-v2"),
-                ("portal.so", b"#!/bin/sh\n" + bytes(64), "not an ELF binary")):
+                ("portal.so", b"#!/bin/sh\n" + bytes(64), "not an ELF binary"),
+                # Only the web views may need WPE WebKit: the module loads
+                # and runs terminals where it is not installed.
+                ("portal.so", self.module(needed=("libc.so.6", "libWPEWebKit-2.0.so.1")),
+                 "portal.so needs libWPEWebKit-2.0.so.1, which is neither"),
+                # Debian's pkg-config names libwpe-1.0 for WPE WebKit, which
+                # a link without --as-needed keeps, and Arch does not install.
+                ("portal-web.so", self.web(needed=("libWPEWebKit-2.0.so.1", "libwpe-1.0.so.1")),
+                 "portal-web.so needs libwpe-1.0.so.1, which is neither"),
+                ("portal-web.so", self.web(kind=2), "portal-web.so is not a shared object"),
+                ("portal-web.so", self.web(x86_isa=1 | 4), "needs x86-64-v3"),
+                ("portal-host", self.host(kind=1), "portal-host is not an executable"),
+                ("portal-host", self.host(x86_isa=1 | 2), "needs x86-64-v2"),
+                ("portal-host", self.host(versions=(("libc.so.6", ("GLIBC_2.44",)),)),
+                 "portal-host needs GLIBC_2.44, newer than the floor"),
+                ("portal-host", self.host(needed=("libc.so.6", "libstdc++.so.6")),
+                 "portal-host needs libstdc\\+\\+.so.6, which is neither")):
             with self.subTest(pattern):
                 original = (self.build / name).read_bytes()
                 self.binary(name, data)
                 self.refused(pattern, archive.unpack, self.pack(), self.root / "unpacked")
                 self.assertFalse((self.root / "unpacked").exists())
                 self.binary(name, original)
+
+    def test_the_loader_must_find_wpe_webkit_where_the_system_has_it(self):
+        with mock.patch.object(archive, "check_loader", return_value="") as loader:
+            archive.unpack(self.pack(), self.root / "without")
+            self.assertEqual(archive.main(["unpack", "--wpe", str(self.pack()),
+                                           str(self.root / "with")]), 0)
+        optional = [(call.args[1], call.args[4]) for call in loader.call_args_list]
+        self.assertEqual(optional, [
+            ("portal.so", set()), (self.LIBRARY, set()),
+            ("portal-web.so", {"libsoup-3.0.so.0", "libWPEWebKit-2.0.so.1"}),
+            ("portal-host", set()),
+            ("portal.so", set()), (self.LIBRARY, set()), ("portal-web.so", set()),
+            ("portal-host", set())])
+
+    def test_refuses_a_host_that_is_not_executable(self):
+        (self.build / "portal-host").chmod(0o644)
+        self.refused("the archive's portal-host is not executable", archive.unpack,
+                     self.pack(), self.root / "unpacked")
+        self.assertFalse((self.root / "unpacked").exists())
+
+    def test_refuses_a_build_without_web_views(self):
+        # A build where WPE WebKit's development files were not makes
+        # neither; its archive would offer terminals alone.
+        for name in ("portal-web.so", "portal-host"):
+            with self.subTest(name):
+                original = (self.build / name).read_bytes()
+                (self.build / name).unlink()
+                self.refused(f"the build lacks {name}", self.pack)
+                self.binary(name, original)
+                (self.build / name).chmod(0o755)
 
     def test_refuses_what_ghostty_installs_besides_the_runtime(self):
         for name, directory in (("ghostty-linux/include/ghostty.h", False),
@@ -497,24 +577,50 @@ class LoaderTests(unittest.TestCase):
 \t/lib/ld-linux-aarch64.so.1 (0x0000ffff8a5b0000)
 """
 
-    def ask(self, stdout, own, machine="aarch64", system="linux"):
+    def ask(self, stdout, own, machine="aarch64", system="linux", optional=frozenset()):
         result = subprocess.CompletedProcess([], 0, stdout, "")
         with mock.patch.object(archive.sys, "platform", system), \
                 mock.patch.object(archive.platform, "machine", return_value=machine), \
                 mock.patch.object(archive.subprocess, "run", return_value=result) as run:
-            answer = archive.check_loader(Path("/runtime"), "portal.so", own, "aarch64")
+            answer = archive.check_loader(Path("/runtime"), "portal.so", own, "aarch64",
+                                          optional)
         return answer, run
 
     def test_the_runtimes_library_comes_from_the_runtime(self):
         own = [("libghostty.so", Path("/runtime/ghostty-linux/lib/libghostty.so"))]
         answer, run = self.ask(self.LDD.format(library="/runtime/ghostty-linux/lib/libghostty.so"),
                                own)
-        self.assertEqual(answer, "; the loader finds 3 libraries, the runtime's in it")
+        self.assertEqual(answer, "; the loader finds 3 libraries, the runtime's in it, "
+                                 "and every symbol")
+        self.assertEqual(run.call_args.args[0], ["ldd", "-r", "/runtime/portal.so"])
         self.assertNotIn("LD_LIBRARY_PATH", run.call_args.kwargs["env"])
         with self.assertRaisesRegex(archive.Refusal, "at /usr/lib/libghostty.so, not in the runtime"):
             self.ask(self.LDD.format(library="/usr/lib/libghostty.so"), own)
         with self.assertRaisesRegex(archive.Refusal, "does not find libghostty.so"):
             self.ask(self.LDD.format(library="not found"), own)
+
+    def test_every_symbol_is_bound(self):
+        own = [("libghostty.so", Path("/runtime/ghostty-linux/lib/libghostty.so"))]
+        stdout = self.LDD.format(library="/runtime/ghostty-linux/lib/libghostty.so")
+        stdout += "undefined symbol: ghostty_frame_free\t(/runtime/portal.so)\n"
+        with self.assertRaisesRegex(archive.Refusal,
+                                    "does not find 1 symbols for portal.so: ghostty_frame_free"):
+            self.ask(stdout, own)
+
+    def test_wpe_webkit_may_be_missing_where_it_is_optional(self):
+        # Where WPE WebKit is not installed, the web views' libraries and
+        # their symbols are not found: the rest of the runtime runs.
+        stdout = ("\tlibWPEWebKit-2.0.so.1 => not found\n"
+                  "\tlibc.so.6 => /usr/lib/libc.so.6 (0x0000ffff87800000)\n"
+                  "undefined symbol: webkit_web_view_new\t(/runtime/portal-web.so)\n")
+        answer, _ = self.ask(stdout, [], optional={"libWPEWebKit-2.0.so.1"})
+        self.assertEqual(answer, "; the loader finds 1 libraries, the runtime's in it, "
+                                 "and not libWPEWebKit-2.0.so.1, which this system lacks: "
+                                 "portal.so loads where it has them")
+        # Where it must be found, as on a system with WPE WebKit, or for a
+        # library that is not optional, it is refused.
+        with self.assertRaisesRegex(archive.Refusal, "does not find libWPEWebKit-2.0.so.1"):
+            self.ask(stdout, [])
 
     def test_is_asked_only_on_a_linux_machine_of_the_cpu(self):
         for machine, system in (("x86_64", "linux"), ("arm64", "darwin")):

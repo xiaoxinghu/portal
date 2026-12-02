@@ -813,7 +813,7 @@ the system's GTK 3, Wayland and EGL: build it with M-x portal-build\\'"
                        ("beside" . "ghostty-linux/include/ghostty\\.h, which is not of the runtime")
                        ("missing" . ,(if (eq system-type 'darwin)
                                          "holds licenses, portal-build.eld, portal.bundle, not"
-                                       "holds ghostty-linux, licenses, portal-build.eld, not"))))
+                                       "holds ghostty-linux, licenses, portal-build.eld, portal-web.so, not"))))
         (portal-runtime-test--vary kind)
         (ert-info (kind)
           (portal-runtime-test--refused pattern site)))
