@@ -228,20 +228,15 @@ if(BUILD_TESTING)
             -l "${CMAKE_SOURCE_DIR}/test/portal-terminal-choose-tests.el"
             ${ert_batch})
     set_tests_properties(terminal-choose PROPERTIES TIMEOUT 30)
-    add_test(NAME terminal-sidebar
-        COMMAND ${test_emacs} -L "${CMAKE_SOURCE_DIR}"
-            -l "${CMAKE_SOURCE_DIR}/test/portal-terminal-sidebar-tests.el"
-            ${ert_batch})
-    set_tests_properties(terminal-sidebar PROPERTIES TIMEOUT 30)
-    # The optional Consult and Embark adapters and the launcher's graphical
-    # completion fixtures use the GNU ELPA releases the user guides name,
-    # downloaded once and checked by hash.
+    # The optional adapters, sidebar Evil keys and the launcher's graphical
+    # completion fixtures use ELPA releases, downloaded once and checked by hash.
     set(elpa_packages
         "elpa.gnu.org/packages/consult-3.10=68aa5daeb701958482dccab3b23a454ff9a9be6b2f4c41fbcc7a353ecfeab096"
         "elpa.gnu.org/packages/embark-1.2=65e4553e709a9619016a635c435f648add310c75601b3b0818ca71c5b46678ea"
         "elpa.gnu.org/packages/vertico-2.15=5c3492edb1e0020da711d9a4213a3878e90e7af8e2e6375757901f4b399872ff"
         "elpa.gnu.org/packages/orderless-1.8=9b4b1253bab2e1d984ad0a31028716d0eff2cd358144bb9caced3b15088e69aa"
-        "elpa.gnu.org/packages/marginalia-2.13=e1b228d1d4aa4648982aa79ebb9a2e1d2824b7cd40e01d39ed541f1b7663edba")
+        "elpa.gnu.org/packages/marginalia-2.13=e1b228d1d4aa4648982aa79ebb9a2e1d2824b7cd40e01d39ed541f1b7663edba"
+        "elpa.nongnu.org/nongnu/evil-1.15.0=1840cc67172a0d7cfbc58dc25eca95dff1375e6a06ddf7bc0ce9034c5ba32f32")
     set(elpa_load_path "")
     set(elpa_directories "")
     foreach(entry IN LISTS elpa_packages)
@@ -260,6 +255,16 @@ if(BUILD_TESTING)
         list(APPEND elpa_load_path -L "${directory}")
         list(APPEND elpa_directories "${directory}")
     endforeach()
+    # Exercise both orders: Evil after the sidebar, and before it.
+    add_test(NAME terminal-sidebar
+        COMMAND ${test_emacs} -L "${CMAKE_SOURCE_DIR}" ${elpa_load_path}
+            -l "${CMAKE_SOURCE_DIR}/test/portal-terminal-sidebar-tests.el"
+            ${ert_batch})
+    add_test(NAME terminal-sidebar-evil-first
+        COMMAND ${test_emacs} -L "${CMAKE_SOURCE_DIR}" ${elpa_load_path}
+            -l evil -l "${CMAKE_SOURCE_DIR}/test/portal-terminal-sidebar-tests.el"
+            ${ert_batch})
+    set_tests_properties(terminal-sidebar terminal-sidebar-evil-first PROPERTIES TIMEOUT 30)
     # Install a copy of this checkout as a package, without and with the
     # optional Consult and Embark, in isolated Emacs home directories.
     list(JOIN elpa_directories ":" elpa_path)
