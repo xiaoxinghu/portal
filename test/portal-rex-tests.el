@@ -1970,6 +1970,9 @@ BUFFER is a buffer or its name."
            (api (portal-rex-block-buffer connection "block:1"))
            (portal-rex--busy-timeout 2)
            (start (float-time)))
+      ;; Wait for the listing's own `process' query to finish before arming
+      ;; :hold/:after on the same method for the kill below.
+      (portal-rex-tests--settle connection)
       (portal-fake-rex-command server :hold "com.superlogical.terminal.process")
       (portal-fake-rex-command server :after "com.superlogical.terminal.process"
                                :then [(:drop t)])
