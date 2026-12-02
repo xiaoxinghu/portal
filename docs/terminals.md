@@ -348,15 +348,57 @@ renamed or runs another program. Point stays on its row. Hidden and shown
 again, by the command or by going back to a tab that shows it, it is drawn
 afresh at once if anything changed meanwhile. It asks the server nothing.
 
-| Key | On a row | On a session's heading |
+The defaults follow Emacs list interfaces, with Evil navigation in normal
+state. `c` means create: `n` stays next item in Emacs and next search match
+in Evil. `D` ends a terminal immediately, subject to
+`portal-terminal-confirm-kill`; there is no mark-and-execute deletion queue.
+
+| Action | Emacs | Evil normal state |
 | --- | --- | --- |
-| `RET`, `mouse-1` | Select the terminal in the window used last, as the pickers do | Fold or unfold the session |
-| `o` | Select it in another window | |
-| `C-o` | Show it in the window used last, staying in the sidebar | |
-| `TAB` | | Fold or unfold the session |
-| `c` | A new terminal: a block in the row's session, or one of Portal's own from one of theirs | A new block in the session |
-| `D` | End this terminal (including its Rex block, if any), staying in the sidebar; obeys `portal-terminal-confirm-kill` | No action |
-| `g`, `q` | Draw afresh; hide the sidebar | The same |
+| Next / previous visible item | `n` / `p`, `↓` / `↑` | `j` / `k`, `↓` / `↑` |
+| First / last visible item | `M-<` / `M->` | `gg` / `G` |
+| Visit terminal in the window used last; on a heading, toggle its fold | `RET`, `mouse-1` | `RET`, `mouse-1` |
+| Visit terminal in another window | `o` | `o` |
+| Display terminal, staying in the sidebar | `C-o` | `C-o` |
+| Toggle the group's fold (from a row, its containing group) | `TAB` | `TAB`, `za` |
+| Collapse an open group; otherwise go to the parent heading | `←` | `h`, `←` |
+| Expand a folded group; otherwise enter its first child | `→` | `l`, `→` |
+| Collapse / expand every group | Named commands below | `zM` / `zR` |
+| Create terminal in context | `c` | `c` |
+| Rename terminal or Rex session heading | `r` | `r` |
+| End terminal, staying in the sidebar | `D` | `D` |
+| Open terminal's directory in Dired | `d` | `d` |
+| Copy terminal's directory to the kill ring | `W` | `W` |
+| Toggle automatic preview | `v` | `v` |
+| Draw afresh | `g` | `gr` |
+| Search sidebar text | `C-s` / `C-r` | `/` / `?`, then `n` / `N` |
+| Describe the mode and its keys | `C-h m` | `C-h m` |
+| Hide sidebar, restoring a temporary preview | `q` | `q` |
+
+Item motions skip detail and diagnostic lines, and stop at the ends of the
+list. Next/previous accept a numeric count; first/last land on an item, not
+the trailing blank line. On a terminal row, left moves to its group without
+folding; right does nothing. Empty groups have no children to enter. Server
+titles cannot fold. `portal-terminal-sidebar-collapse-all` and
+`portal-terminal-sidebar-expand-all` act on nested groups too, including
+ones hidden by an outer fold.
+
+`c` starts a block in the row's Rex session, or a local terminal from a local
+row; on a session heading, it starts a block in that session. Its directory
+is that of the window used last, not necessarily the terminal at point.
+`r` calls `portal-terminal-rename` in the row's buffer: a local terminal's
+buffer is renamed, and a Rex block's label is changed on its server. On a
+Rex session heading, `r` renames the session, even when empty or folded.
+Custom group headings and server titles cannot be renamed. `D` never ends
+a whole session from its heading.
+
+`d` opens Dired outside the sidebar, restoring any temporary preview first;
+`W` stays in the sidebar. Both use the selected terminal's reported directory,
+not the sidebar's own directory, and report an error if it is unknown (a Rex
+block's directory may be unknown until it has been shown). `v` changes preview
+only in the sidebar buffer; turning it off restores the pre-preview buffer.
+Customize `portal-terminal-sidebar-preview` for the default in new sidebar
+buffers.
 
 A folded session's rows are left out; its heading ends with how many blocks it has
 and the mark of its most urgent one, where a row's mark is, so a block that
@@ -368,21 +410,42 @@ leaving the sidebar restores that window's original buffer. With
 [`portal-terminal-embark-mode`](#consult-and-embark) on, a row is a terminal
 target, so Embark's actions rename it, set its project or end it.
 `M-x portal-terminal-sidebar-select` selects the sidebar, showing it first.
-Portal binds neither command to a key. When Evil is loaded, the sidebar starts
-in normal state with `RET`, `TAB`, `<mouse-2>` (for clicks), `o`, `C-o`, `c`,
-`D`, `gr` and `q` bound while leaving Evil's motions and leader alone; set
-`portal-terminal-sidebar-evil-keys` to nil before loading to leave Evil
-untouched. These are defaults. For example, to move kill from `D` to `X`
-in both the ordinary sidebar map and Evil normal state:
+Portal binds neither command to a global key. When Evil is loaded, the sidebar
+starts in normal state with the defaults above, leaving search and the user's
+leader alone. Set `portal-terminal-sidebar-evil-keys` to nil before loading
+Evil or the sidebar to opt out of Portal's Evil setup.
+
+#### Customizing the keys
+
+Every action is a named command; the keys are ordinary keymap defaults, not
+hard-coded input handlers. Change `portal-terminal-sidebar-mode-map` after
+loading the sidebar. Evil's normal-state bindings take precedence over that
+map, so change those too after both packages have loaded. Portal installs
+them once, not each time the sidebar opens or redraws.
+
+For example, move rename from `r` to `R`, end-terminal from `D` to `X`, and
+disable the preview-toggle key, without changing the preview option:
 
 ```elisp
 (with-eval-after-load 'portal-terminal-sidebar
-  (keymap-unset portal-terminal-sidebar-mode-map "D")
+  (keymap-set portal-terminal-sidebar-mode-map "r" #'undefined)
+  (keymap-set portal-terminal-sidebar-mode-map "R" #'portal-terminal-sidebar-rename)
+  (keymap-set portal-terminal-sidebar-mode-map "D" #'undefined)
   (keymap-set portal-terminal-sidebar-mode-map "X" #'portal-terminal-sidebar-kill)
+  (keymap-set portal-terminal-sidebar-mode-map "v" #'undefined)
   (with-eval-after-load 'evil
     (evil-define-key 'normal portal-terminal-sidebar-mode-map
-      "D" nil "X" #'portal-terminal-sidebar-kill)))
+      "r" #'undefined "R" #'portal-terminal-sidebar-rename
+      "D" #'undefined "X" #'portal-terminal-sidebar-kill
+      "v" #'undefined)))
 ```
+
+`undefined` disables a key, rather than exposing an inherited binding.
+Use `keymap-unset` in the ordinary map, or a nil binding with
+`evil-define-key`, when falling back to the underlying keymaps is intended.
+`M-x` can still run a command whose key you have disabled.
+
+#### Display and width
 
 The sidebar is shown by `display-buffer` with
 `portal-terminal-sidebar-display-action`: a side window on the left whose width

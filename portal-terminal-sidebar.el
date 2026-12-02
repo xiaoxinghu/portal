@@ -93,7 +93,8 @@ resizes leave alone, and which \\[delete-other-windows] keeps."
 While the sidebar is selected, moving point to a terminal row displays
 it in the window used last without selecting it.  Visiting a terminal
 keeps it; leaving the sidebar or moving to a heading restores the buffer
-that window originally showed."
+that window originally showed.  `portal-terminal-sidebar-toggle-preview'
+overrides this option locally in the sidebar buffer."
   :type 'boolean
   :group 'portal-terminal)
 
@@ -1116,6 +1117,57 @@ that is neither, or outside the sidebar, nil."
     (unless (portal-terminal-metadata buffer) (user-error "That terminal has closed"))
     buffer))
 
+(defun portal-terminal-sidebar--item-starts ()
+  "Return the starts of visible items, including headings, in order.
+Detail lines, blank lines and diagnostics are not separate items."
+  (save-excursion
+    (goto-char (point-min))
+    (let (previous starts)
+      (while (not (eobp))
+        (let* ((item (portal-terminal-sidebar-entry-at-point))
+               (identity (and item (list item (portal-terminal-sidebar--at
+                                              'portal-terminal-sidebar-path)))))
+          (when (and identity (not (equal identity previous)))
+            (push (point) starts))
+          (setq previous identity))
+        (forward-line 1))
+      (nreverse starts))))
+
+(defun portal-terminal-sidebar-next (&optional count)
+  "Move COUNT items forward, stopping at the last item.
+COUNT defaults to one; negative counts move backward."
+  (interactive "p" portal-terminal-sidebar-mode)
+  (let* ((starts (portal-terminal-sidebar--item-starts))
+         (line (line-beginning-position))
+         (here (if (portal-terminal-sidebar-entry-at-point)
+                   (or (car (last (seq-filter (lambda (pos) (<= pos line)) starts))) line)
+                 line))
+         (count (or count 1))
+         (candidates (if (< count 0)
+                         (reverse (seq-filter (lambda (pos) (< pos here)) starts))
+                       (seq-filter (lambda (pos) (> pos here)) starts))))
+    (when (and starts (/= count 0))
+      (goto-char (or (nth (1- (abs count)) candidates)
+                     (car (last candidates))
+                     (if (< count 0) (car starts) (car (last starts))))))))
+
+(defun portal-terminal-sidebar-previous (&optional count)
+  "Move COUNT items backward, stopping at the first item."
+  (interactive "p" portal-terminal-sidebar-mode)
+  (portal-terminal-sidebar-next (- (or count 1))))
+
+(defun portal-terminal-sidebar-first ()
+  "Move to the first visible item."
+  (interactive nil portal-terminal-sidebar-mode)
+  (when-let* ((position (car (portal-terminal-sidebar--item-starts))))
+    (goto-char position)))
+
+(defun portal-terminal-sidebar-last ()
+  "Move to the last visible item, not its detail or the final blank line."
+  (interactive nil portal-terminal-sidebar-mode)
+  (when-let* ((position (car (last (portal-terminal-sidebar--item-starts)))))
+    (goto-char position)))
+
 (defun portal-terminal-sidebar--leave ()
   "Select the window used last, from a side or dedicated window.
 Return the window that was selected."
@@ -1165,6 +1217,54 @@ shows it, without selecting it."
       (unwind-protect (portal-terminal--visit buffer)
         (select-window sidebar)))))
 
+(defun portal-terminal-sidebar-rename ()
+  "Rename the terminal or Rex session at point, staying in the sidebar.
+A terminal uses `portal-terminal-rename', so a Rex block is relabelled
+on its server.  Custom groups and server titles cannot be renamed."
+  (interactive nil portal-terminal-sidebar-mode)
+  (let ((entry (portal-terminal-sidebar-entry-at-point)))
+    (if (not (portal-terminal-sidebar--at 'portal-terminal-sidebar-heading))
+        (with-current-buffer (portal-terminal-sidebar--terminal)
+          (call-interactively #'portal-terminal-rename))
+      (unless (and (eq (car-safe entry) 'session)
+                   (not (eq (portal-terminal-sidebar--at 'portal-terminal-sidebar-heading) 'fixed)))
+        (user-error "This heading cannot be renamed"))
+      (let* ((id (cdr entry))
+             (connection (or (portal-terminal-sidebar--session-connection id)
+                             (user-error "That Rex session is no longer connected")))
+             (label (read-string "Session name: " (portal-rex--session-label connection id))))
+        (portal-rex-session-rename connection id label))))
+  (portal-terminal-sidebar--refresh))
+
+(defun portal-terminal-sidebar--directory ()
+  "Return the directory of the terminal at point, or say why it is unknown."
+  (or (plist-get (portal-terminal-metadata (portal-terminal-sidebar--terminal)) :directory)
+      (user-error "Its directory is not known until it is shown")))
+
+(defun portal-terminal-sidebar-dired ()
+  "Open Dired in the directory of the terminal at point, outside the sidebar."
+  (interactive nil portal-terminal-sidebar-mode)
+  (let ((directory (portal-terminal-sidebar--directory)))
+    (portal-terminal-sidebar--preview-restore)
+    (portal-terminal-sidebar--leave)
+    (dired directory)))
+
+(defun portal-terminal-sidebar-copy-directory ()
+  "Copy the directory of the terminal at point to the kill ring."
+  (interactive nil portal-terminal-sidebar-mode)
+  (let ((directory (portal-terminal-sidebar--directory)))
+    (kill-new directory)
+    (message "Copied %s" directory)))
+
+(defun portal-terminal-sidebar-toggle-preview ()
+  "Toggle automatic preview for this sidebar buffer.
+Turning it off restores the buffer that was shown before previewing.
+The default for a new sidebar buffer is `portal-terminal-sidebar-preview'."
+  (interactive nil portal-terminal-sidebar-mode)
+  (setq-local portal-terminal-sidebar-preview (not portal-terminal-sidebar-preview))
+  (portal-terminal-sidebar--preview-update)
+  (message "Terminal preview %s" (if portal-terminal-sidebar-preview "on" "off")))
+
 (defun portal-terminal-sidebar-kill ()
   "End the terminal on the current row, staying in the sidebar.
 Killing its buffer ends the local terminal or Rex block, asking first
@@ -1181,19 +1281,72 @@ as `portal-terminal-confirm-kill' specifies."
   (quit-window))
 
 (defun portal-terminal-sidebar-toggle-fold ()
-  "Fold the group whose heading is on the current line, or unfold it.
+  "Fold or unfold the group at point, or the terminal's containing group.
 A folded group's entries are left out, and its heading shows how many
 terminals it has and the mark of the most urgent.  The group stays as
 it is toggled, by its path, whatever its heading's `:folded' says, until
 Emacs ends."
   (interactive nil portal-terminal-sidebar-mode)
-  (let ((state (portal-terminal-sidebar--at 'portal-terminal-sidebar-heading)))
+  (let* ((path (portal-terminal-sidebar--at 'portal-terminal-sidebar-path))
+         (heading (and path (portal-terminal-sidebar--find-heading path)))
+         (state (and heading (get-text-property heading 'portal-terminal-sidebar-heading))))
     (unless (memq state '(open folded))
-      (user-error "Not on the heading of a group"))
-    (setf (alist-get (portal-terminal-sidebar--at 'portal-terminal-sidebar-path)
-                     portal-terminal-sidebar--folded nil nil #'equal)
+      (user-error "Not in a foldable group"))
+    (setf (alist-get path portal-terminal-sidebar--folded nil nil #'equal)
           (if (eq state 'folded) 'unfolded 'folded))
     (portal-terminal-sidebar--refresh)))
+
+(defun portal-terminal-sidebar-collapse ()
+  "Collapse an open group, or move to the parent heading.
+On a terminal row, move to its containing group without folding it."
+  (interactive nil portal-terminal-sidebar-mode)
+  (let ((state (portal-terminal-sidebar--at 'portal-terminal-sidebar-heading))
+        (path (portal-terminal-sidebar--at 'portal-terminal-sidebar-path)))
+    (if (eq state 'open)
+        (portal-terminal-sidebar-toggle-fold)
+      (when-let* ((parent (if state (butlast path) path))
+                  (position (portal-terminal-sidebar--find-heading parent)))
+        (goto-char position)))))
+
+(defun portal-terminal-sidebar-expand ()
+  "Expand a folded group, or move to its first visible child.
+On a terminal or an empty group, do nothing."
+  (interactive nil portal-terminal-sidebar-mode)
+  (let ((state (portal-terminal-sidebar--at 'portal-terminal-sidebar-heading))
+        (path (portal-terminal-sidebar--at 'portal-terminal-sidebar-path)))
+    (cond ((eq state 'folded) (portal-terminal-sidebar-toggle-fold))
+          (state
+           (let* ((here (point))
+                  (next (seq-find (lambda (pos) (> pos here))
+                                  (portal-terminal-sidebar--item-starts)))
+                  (child-path (and next (get-text-property next 'portal-terminal-sidebar-path))))
+             (when (and next (equal path (seq-take child-path (length path))))
+               (goto-char next)))))))
+
+(defun portal-terminal-sidebar--fold-all (state)
+  "Set every foldable group, hidden ones too, to STATE, and redraw."
+  (pcase-let ((`(,entries . ,problem) (portal-terminal-sidebar--entries)))
+    (when problem (user-error "%s" problem))
+    (cl-labels ((walk (entries path)
+                 (dolist (entry entries)
+                   (when (eq (portal-terminal-sidebar--kind entry) 'group)
+                     (pcase-let* ((`(,key ,heading . ,children) entry)
+                                  (path (append path (list key))))
+                       (unless (plist-get heading :fixed)
+                         (setf (alist-get path portal-terminal-sidebar--folded nil nil #'equal) state))
+                       (walk children path))))))
+      (walk entries nil)))
+  (portal-terminal-sidebar--refresh))
+
+(defun portal-terminal-sidebar-collapse-all ()
+  "Collapse every foldable group, including nested groups."
+  (interactive nil portal-terminal-sidebar-mode)
+  (portal-terminal-sidebar--fold-all 'folded))
+
+(defun portal-terminal-sidebar-expand-all ()
+  "Expand every foldable group, including groups hidden under a fold."
+  (interactive nil portal-terminal-sidebar-mode)
+  (portal-terminal-sidebar--fold-all 'unfolded))
 
 (defun portal-terminal-sidebar--session-connection (id)
   "Return the connection to the Rex server that has the session ID, or nil."
@@ -1232,16 +1385,29 @@ place, can choose otherwise with `portal-terminal-sidebar-entry-at-point'."
       (portal-terminal-new))))
 
 (defvar-keymap portal-terminal-sidebar-mode-map
-  :doc "Keys in the sidebar of terminals."
+  :doc "Default keys in the sidebar of terminals.
+Customize with `keymap-set' or `keymap-unset' after loading this file.
+Evil normal-state overrides are set once when Evil and this file have
+loaded; customize those with `evil-define-key' after both have loaded."
   "RET" #'portal-terminal-sidebar-visit
   "TAB" #'portal-terminal-sidebar-toggle-fold
   "o" #'portal-terminal-sidebar-visit-other-window
   "C-o" #'portal-terminal-sidebar-display
   "c" #'portal-terminal-sidebar-new
+  "r" #'portal-terminal-sidebar-rename
+  "d" #'portal-terminal-sidebar-dired
+  "W" #'portal-terminal-sidebar-copy-directory
+  "v" #'portal-terminal-sidebar-toggle-preview
   "D" #'portal-terminal-sidebar-kill
   "q" #'portal-terminal-sidebar-quit
-  "n" #'next-line
-  "p" #'previous-line
+  "n" #'portal-terminal-sidebar-next
+  "p" #'portal-terminal-sidebar-previous
+  "<down>" #'portal-terminal-sidebar-next
+  "<up>" #'portal-terminal-sidebar-previous
+  "M-<" #'portal-terminal-sidebar-first
+  "M->" #'portal-terminal-sidebar-last
+  "<left>" #'portal-terminal-sidebar-collapse
+  "<right>" #'portal-terminal-sidebar-expand
   "<mouse-2>" #'portal-terminal-sidebar-click
   "<follow-link>" 'mouse-face)
 
@@ -1260,6 +1426,23 @@ Does nothing when `portal-terminal-sidebar-evil-keys' is nil."
       "o" #'portal-terminal-sidebar-visit-other-window
       (kbd "C-o") #'portal-terminal-sidebar-display
       "c" #'portal-terminal-sidebar-new
+      "r" #'portal-terminal-sidebar-rename
+      "d" #'portal-terminal-sidebar-dired
+      "W" #'portal-terminal-sidebar-copy-directory
+      "v" #'portal-terminal-sidebar-toggle-preview
+      "j" #'portal-terminal-sidebar-next
+      "k" #'portal-terminal-sidebar-previous
+      (kbd "<down>") #'portal-terminal-sidebar-next
+      (kbd "<up>") #'portal-terminal-sidebar-previous
+      "gg" #'portal-terminal-sidebar-first
+      "G" #'portal-terminal-sidebar-last
+      "h" #'portal-terminal-sidebar-collapse
+      "l" #'portal-terminal-sidebar-expand
+      (kbd "<left>") #'portal-terminal-sidebar-collapse
+      (kbd "<right>") #'portal-terminal-sidebar-expand
+      "za" #'portal-terminal-sidebar-toggle-fold
+      "zM" #'portal-terminal-sidebar-collapse-all
+      "zR" #'portal-terminal-sidebar-expand-all
       "D" #'portal-terminal-sidebar-kill
       "gr" #'revert-buffer
       "q" #'portal-terminal-sidebar-quit)))
