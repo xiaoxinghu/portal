@@ -150,44 +150,65 @@ download, fetch them by the release's tag, under these names; see
 The same run has a Linux job for each CPU, `ubuntu-26.04` and
 `ubuntu-26.04-arm`, equal in priority, which make
 `portal-runtime-…-linux-x86_64-gnu.tar.gz` and
-`portal-runtime-…-linux-aarch64-gnu.tar.gz` from the build of the checks
-that run on Linux: CTest and the Python tests, no graphical suite. Each
-holds `portal.so`, `portal-build.eld`, `licenses`, and of
+`portal-runtime-…-linux-aarch64-gnu.tar.gz`, about 70 MB each, from the
+build of the checks that run on Linux: CTest and the Python tests, no
+graphical suite. Each holds `portal.so`, `portal-web.so`, the web views,
+`portal-host`, the app host, `portal-build.eld`, `licenses`, and of
 `ghostty-linux` Ghostty's library with its soname link, its resources and
-`terminfo`, and no host. An archive is chosen by the CPU and the C library,
-glibc, never by distribution or desktop: its floor, in the manifest, is
-glibc 2.43, Ubuntu 26.04's, on which it is built with the runner's own
-compiler and libraries. Ghostty's library is built for that glibc and the
-CPU's baseline, `-DPORTAL_GHOSTTY_TARGET=x86_64-linux-gnu.2.43` (or
-`aarch64-…`) `-DPORTAL_GHOSTTY_CPU=baseline`, and the module for the same
-CPU by name, `-march=x86-64` or `-march=armv8-a`: the x86-64 image's GCC
-would otherwise assume x86-64-v3. Its glibc is built for that too, and
-marks every executable linked there as needing it, so the jobs' Emacs 31.1
-is built in a stock `ubuntu:26.04` container, with pgtk, and cached. Unpacking checks each ELF binary's machine, that it needs no glibc
-symbol version newer than the floor, nor, on x86-64, a CPU level above the
-baseline in the note GCC writes, that it loads only GTK 3, Wayland,
-EGL and glibc from the system and Ghostty's library from the runtime
-through the module's `$ORIGIN/ghostty-linux/lib` runpath, and asks the
-system's loader where it finds each. A disposable Emacs then loads the
-module and starts Ghostty there. It does that again in a stock
-`ubuntu:26.04` container, with the libraries of Ubuntu's own pgtk Emacs,
-and then on a CPU of the baseline that QEMU emulates there, `qemu64` or
-`cortex-a53`, where an instruction beyond it would stop Emacs; the
-emulated CPU must first refuse a program of one newer instruction. Not on
-the runner's own system: the x86-64 image's glibc is built for x86-64-v3,
-and its loader stops on an older CPU before any program starts. `readelf`'s own account of both
-binaries is `runtime/abi.log` in the job's `logs-TARGET`. No terminal is
+`terminfo`. An archive is chosen by the CPU and the C library, glibc, never
+by distribution or desktop: its floor, in the manifest, is glibc 2.43,
+Ubuntu 26.04's. Ubuntu packages no WPE WebKit, so the jobs build and run
+CTest in a container of Debian forky, `debian:forky` pinned by digest in
+the workflow, which has the same glibc and WPE WebKit 2.0's development
+files; the job stops when forky's glibc has moved past the floor. Its
+packages are testing's of the day: when that happens, install them from a
+`snapshot.debian.org` archive of an earlier day, or move the floor.
+Ghostty's library is built for that glibc and the CPU's baseline,
+`-DPORTAL_GHOSTTY_TARGET=x86_64-linux-gnu.2.43` (or `aarch64-…`)
+`-DPORTAL_GHOSTTY_CPU=baseline`, and the module and the web views for the
+same CPU by name, `-march=x86-64` or `-march=armv8-a`. Both link with
+`--as-needed`, so they need only the libraries they call: Debian's
+pkg-config names `wpe-1.0` for WPE WebKit, whose library Arch does not
+install. The host contains the Bun that compiled it, so the x86-64 job
+compiles it with Bun's build for any x86-64 CPU,
+`PORTAL_BUN_PLATFORM=linux-x64-baseline`, not the AVX2 one
+`tools/resolve-bun.sh` would choose there. The x86-64 runner's GCC assumes
+x86-64-v3, and its glibc is built for that and marks every executable
+linked there as needing it, so the jobs' Emacs 31.1 is built in a stock
+`ubuntu:26.04` container, with pgtk, and cached; it runs in the Debian
+container too. Unpacking checks each ELF binary's machine, that it needs
+no glibc symbol version newer than the floor, nor, on x86-64, a CPU level
+above the baseline in the note GCC writes, that it loads only GTK 3,
+Wayland, EGL and glibc from the system, the web views WPE WebKit's
+`libWPEWebKit-2.0.so.1` and `libsoup-3.0.so.0` besides, and Ghostty's
+library from the runtime through the module's `$ORIGIN/ghostty-linux/lib`
+runpath, and asks the system's loader where it finds each and to bind
+every symbol. On the runner, which has no WPE WebKit, the web views'
+libraries may be missing; in the Debian container, with
+`runtime-archive.py unpack --wpe`, they must be found. A disposable Emacs
+then loads the module and starts Ghostty and the app host there. It does
+that again in a stock `ubuntu:26.04` container, without WPE WebKit, with
+the libraries of Ubuntu's own pgtk Emacs, and then on a CPU of the
+baseline that QEMU emulates there, `qemu64` or `cortex-a53`, where an
+instruction beyond it would stop Emacs, and starts the app host on that
+CPU too; the emulated CPU must first refuse a program of one newer
+instruction. Not on the runner's own system: the x86-64 image's glibc is
+built for x86-64-v3, and its loader stops on an older CPU before any
+program starts. `readelf`'s own account of the binaries is
+`runtime/abi.log` in the job's `logs-TARGET`. No terminal or page is
 drawn: Linux renders are checked on desktops, not here.
 
 Each Linux job then installs its archive as a user's Emacs would, as far as
 a batch Emacs goes: in the stock `ubuntu:26.04` container, without cmake,
-ninja or zig, in an empty home and with the checkout's build moved away,
-`portal-runtime.el` fetches the manifest and the archive by the release's
-names over HTTPS from 127.0.0.1, signed by a test authority, checks the size
-and SHA-256, unpacks it, loads the module and starts Ghostty in a disposable
-Emacs, and activates it; a fresh Emacs then finds it as Portal's commands
-do and starts Ghostty from it, and an install again with no release site to
-reach uses it. Its record is `runtime/install.log`. Started by hand with
+ninja, zig or WPE WebKit, in an empty home and with the checkout's build
+moved away, `portal-runtime.el` fetches the manifest and the archive by the
+release's names over HTTPS from 127.0.0.1, signed by a test authority,
+checks the size and SHA-256, unpacks it, loads the module and starts
+Ghostty and the app host in a disposable Emacs, and activates it; a fresh
+Emacs then finds it as Portal's commands do, with the web views and the
+host in it, and starts Ghostty from it, and an install again with no
+release site to reach uses it. Its record is `runtime/install.log`.
+Started by hand with
 `-f releases=https://github.com/OWNER/REPO/releases/download/` on a release's
 commit, the jobs install from that release site instead, so a published
 tag's downloads can be checked on both CPUs.

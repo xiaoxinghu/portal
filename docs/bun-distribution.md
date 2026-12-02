@@ -21,7 +21,12 @@ On Linux the host serves web views' hosted apps, so the build makes it as the
 Mac's does where it makes web views, where pkg-config finds WPE WebKit's
 `wpe-webkit-2.0` and `wpe-platform-2.0`. Without them the build makes no host
 and needs no Bun: CMake runs the host's Bun tests with `BUN` or a `bun` on
-`PATH`, and reports them skipped without one.
+`PATH`, and reports them skipped without one. The Linux runtime archives
+are built with web views, so they hold the host too. Their x86-64 host is
+compiled with Bun's build for any x86-64 CPU, which
+`PORTAL_BUN_PLATFORM=linux-x64-baseline` chooses: on the AVX2 runner that
+builds it, `tools/resolve-bun.sh` would choose the AVX2 build, and the host
+would stop on an older CPU that the rest of the archive runs on.
 This follows the native package installation research, which preferred an
 Emacs-owned persistent cache to a per-checkout directory.
 

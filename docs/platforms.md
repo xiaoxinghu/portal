@@ -67,7 +67,7 @@ aarch64 archive, Emacs 31.1 pgtk and Wayland:
 | aarch64 | Arch Linux ARM, Apple M1 Pro under Asahi | Hyprland 0.56.2, scale 2 | Mesa's `asahi`, the GPU | **Verified**: the [download's acceptance](#the-download-on-linux), with no build tools |
 | aarch64 | Ubuntu 26.04.1, a KVM guest on that Mac | GNOME Shell 50.1, logged in, scale 1 | Mesa's llvmpipe, no GPU | The rendering smoke test on the downloaded runtime |
 | aarch64 | the same guest | Plasma 6.6.7, KWin 6.6.7, logged in, scale 1 | Mesa's llvmpipe, no GPU | The rendering smoke test on the downloaded runtime |
-| x86-64 | Ubuntu 26.04.1, GitHub's hosted runner | none: batch | none | Download, digest, unpacking, module load and Ghostty start, with no build tools. **Graphically unverified** |
+| x86-64 | Ubuntu 26.04.1, GitHub's hosted runner | none: batch | none | Download, digest, unpacking, module load, Ghostty and app host start, with no build tools or WPE WebKit. **Graphically unverified** |
 | Either | any other | any other | any other GPU driver | Unverified |
 
 x86-64 stays unverified until someone runs `sh test/render-smoke.sh` on a
@@ -96,8 +96,11 @@ the app host, which serves hosted apps such as Markdown previews and
 drawings, and so needs Bun. Without WPE WebKit, or with a build made
 without its development files, Portal loads and terminals work, a web view
 fails saying what to install, and the build makes no host and needs no
-Bun. The [downloaded runtimes](install.md#downloaded-runtimes) have no web
-views yet, nor a host.
+Bun. The [downloaded runtimes](install.md#downloaded-runtimes) hold the web
+views and the host, built where WPE WebKit's development files are, and
+use the system's WPE WebKit, `libWPEWebKit-2.0.so.1`: where it is not
+installed, their terminals and host work and a web view says what to
+install.
 Other frames are refused before any native code loads, with the reason: an
 Emacs built without pgtk, a text terminal, or a pgtk frame that GDK put on
 X11. [Building on Linux](../CONTRIBUTING.md#building-on-linux) says what a

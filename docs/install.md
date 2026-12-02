@@ -233,8 +233,8 @@ last one started from Emacs.
 
 On Apple Silicon and on glibc Linux, x86-64 or aarch64, Portal can download
 its native part instead of building it: the runtime archive a release
-attaches, holding the module and Ghostty's resources, and on the Mac the app
-host. Every release after 0.2.0 attaches one for each; for 0.2.0, Download
+attaches, holding the module, Ghostty's resources and the app host, and on
+Linux the web views. Every release after 0.2.0 attaches one for each; for 0.2.0, Download
 says the runtime is not released, and Build here remains. Choose **Download**
 when the first native command asks, or run `M-x portal-download-runtime` at
 any time. The install runs in the
@@ -276,13 +276,17 @@ supported route: Gatekeeper sees every file in it as quarantined. Use
 `M-x portal-download-runtime` instead.
 
 On Linux the same install takes one of two archives, for x86-64 and for
-aarch64, each holding the module and Ghostty's library and resources. Linux
-has terminals, Rex blocks, web views and hosted apps, but not the launcher.
-Neither archive has web views yet, nor the app host their hosted apps need:
-they are built on Ubuntu 26.04, which packages no WPE WebKit, and a web view
-from one says so. A [build](../CONTRIBUTING.md#building-on-linux) where WPE
-WebKit's development files are installed has both.
-Neither needs a compiler, CMake or Zig. [Supported
+aarch64, about 70 MB each, each holding the module, Ghostty's library and
+resources, the web views, `portal-web.so`, and the app host their hosted
+apps need. Linux has terminals, Rex blocks, web views and hosted apps, but
+not the launcher. The web views use the system's WPE WebKit 2.0 with its
+WPEPlatform API, `libWPEWebKit-2.0.so.1`, which no archive holds: Arch's
+`wpewebkit`, Debian's `libwpewebkit-2.0-1`. Where it is not installed, the
+download installs all the same, terminals, Rex blocks and the app host
+work, and a web view fails, saying what to install; install it and the
+next web view opens, with no new download. Archives of releases before
+the web views joined them hold neither, and a web view from one says so.
+Neither archive needs a compiler, CMake, Zig or Bun. [Supported
 platforms](platforms.md#the-downloaded-runtime) says where each has run. The
 Emacs process chooses, not the
 distribution or the desktop: its CPU and C library, from
@@ -325,8 +329,9 @@ What an install does, in a batch Emacs of its own:
    manifest, and unpacks it into a staging directory. It refuses an archive
    with a name or link that leads out of the runtime, or anything but files,
    directories and links, and checks the runtime's files and build record.
-4. It loads the module and starts the host, on Linux Ghostty's library, in a
-   disposable batch Emacs. Only then does the runtime take its place, in one
+4. It loads the module and starts the host, and on Linux Ghostty's library,
+   in a disposable batch Emacs: not the web views, which need nothing of
+   the system until the first one opens. Only then does the runtime take its place, in one
    rename.
 
 A release whose runtime was built from other native sources, as on `main`
@@ -393,7 +398,8 @@ downloads again what is missing.
 Portal looks for its native part in `build/` beside its sources. To use one
 built elsewhere, for example by a distribution, set `portal-build-directory` to
 the directory holding `portal.bundle`, `portal-host` and `portal-build.eld`
-(on Linux, `portal.so`, `ghostty-linux` and `portal-build.eld`).
+(on Linux, `portal.so`, `ghostty-linux` and `portal-build.eld`, and
+`portal-web.so` and `portal-host` where it has web views).
 Portal then reports a missing or stale build instead of offering to build.
 Without the native sources beside the Lisp, Portal cannot hash them, so it
 accepts only a build recorded by the same Portal version (the `Version:` in

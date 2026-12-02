@@ -51,7 +51,8 @@ terminals but no web views, `M-x portal-terminal`. Installing compiles Portal's 
 first native command asks how to get its native part:
 
 - **Download** fetches the runtime that Portal's release attaches, about 46 MB
-  on Apple Silicon and 19 MB on Linux. It needs no Xcode, CMake, Ninja or Bun.
+  on Apple Silicon and 70 MB on Linux, where it holds the web views and the
+  app host too. It needs no Xcode, CMake, Ninja or Bun.
   Every release after 0.2.0 attaches one for Apple Silicon and one each for
   x86-64 and aarch64 Linux with glibc 2.43 or newer; see
   [downloaded runtimes](docs/install.md#downloaded-runtimes) for what Portal
