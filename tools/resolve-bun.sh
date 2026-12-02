@@ -8,6 +8,12 @@
 #   3. The pinned Bun downloaded from its official release, verified against
 #      the manifest's digest before it runs, then cached.  PORTAL_BUN_DOWNLOAD=0
 #      turns downloads off.
+# Steps 2 and 3 take the manifest's build for this machine: on x86-64, the
+# AVX2 one where the CPU has AVX2 and the baseline one where it does not.
+# PORTAL_BUN_PLATFORM names another of the manifest's builds, such as
+# linux-x64-baseline for a host that must run without AVX2: the host
+# contains the Bun that compiled it, and a release's must run on more CPUs
+# than its builder's.
 # A bun on PATH is never taken: the host compiles Bun into itself, and the
 # Bun it ships is the one the release's manifest names.
 # A compatible Bun has Bun.markdown.html and is at least the pinned version.
@@ -47,35 +53,44 @@ if [ -n "${BUN:-}" ]; then
     use "$BUN" "BUN"
 fi
 
-case $(uname -s) in
-Darwin)
-    # The hardware's architecture, even when this shell runs under Rosetta.
-    # By its full name: a PATH without /usr/sbin would miss it, and choose
-    # an x64 Bun on Apple Silicon.
-    if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
-        platform=darwin-aarch64
-    elif [ "$(/usr/sbin/sysctl -n hw.optional.avx2_0 2>/dev/null)" = 1 ]; then
-        platform=darwin-x64
-    else
-        platform=darwin-x64-baseline
-    fi
-    ;;
-Linux)
-    # Bun's builds for glibc; its x64 build needs AVX2, the baseline one does not.
-    case $(uname -m) in
-    aarch64 | arm64) platform=linux-aarch64 ;;
-    x86_64 | amd64)
-        if grep -qw avx2 /proc/cpuinfo 2>/dev/null; then
-            platform=linux-x64
+if [ -n "${PORTAL_BUN_PLATFORM:-}" ]; then
+    platform=$PORTAL_BUN_PLATFORM
+    # A build's line: the platform, its URL and its digest.
+    awk -v platform="$platform" '$1 == platform && NF == 3 { found = 1 }
+        END { exit !found }' "$manifest" ||
+        fail "PORTAL_BUN_PLATFORM=$platform names no build in $manifest"
+    say "PORTAL_BUN_PLATFORM chooses Bun's $platform build"
+else
+    case $(uname -s) in
+    Darwin)
+        # The hardware's architecture, even when this shell runs under Rosetta.
+        # By its full name: a PATH without /usr/sbin would miss it, and choose
+        # an x64 Bun on Apple Silicon.
+        if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+            platform=darwin-aarch64
+        elif [ "$(/usr/sbin/sysctl -n hw.optional.avx2_0 2>/dev/null)" = 1 ]; then
+            platform=darwin-x64
         else
-            platform=linux-x64-baseline
+            platform=darwin-x64-baseline
         fi
         ;;
-    *) fail "Portal's pinned Bun has no download for $(uname -m): install Bun $version or newer, or set BUN" ;;
+    Linux)
+        # Bun's builds for glibc; its x64 build needs AVX2, the baseline one does not.
+        case $(uname -m) in
+        aarch64 | arm64) platform=linux-aarch64 ;;
+        x86_64 | amd64)
+            if grep -qw avx2 /proc/cpuinfo 2>/dev/null; then
+                platform=linux-x64
+            else
+                platform=linux-x64-baseline
+            fi
+            ;;
+        *) fail "Portal's pinned Bun has no download for $(uname -m): install Bun $version or newer, or set BUN" ;;
+        esac
+        ;;
+    *) fail "Portal builds only on macOS and Linux" ;;
     esac
-    ;;
-*) fail "Portal builds only on macOS and Linux" ;;
-esac
+fi
 
 directory=$tools/bun/$version/$platform
 cached=$directory/bun

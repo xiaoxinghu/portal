@@ -52,14 +52,18 @@ FORMAT = 1
 # its files are binaries to check and which must be executable.  A Linux
 # archive is one per CPU, for every glibc system of its floor or newer,
 # whatever the distribution or desktop: it holds Ghostty's library under its
-# soname too, and the resources, not the rest of Ghostty's install.
+# soname too, and the resources, not the rest of Ghostty's install; and the
+# web views, portal-web.so, with the app host their hosted apps need.
 LINUX_ENTRIES = ["licenses", "portal-build.eld", "portal.so",
                  "ghostty-linux/lib/ghostty-internal.so", "ghostty-linux/lib/libghostty.so",
-                 "ghostty-linux/share/ghostty", "ghostty-linux/share/terminfo"]
+                 "ghostty-linux/share/ghostty", "ghostty-linux/share/terminfo",
+                 "portal-web.so", "portal-host"]
 LINUX_REQUIRED = ["licenses/LICENSE", "licenses/README.md", "portal-build.eld", "portal.so",
                   "ghostty-linux/lib/libghostty.so",
-                  "ghostty-linux/share/terminfo/x/xterm-ghostty"]
-LINUX_BINARIES = ["portal.so", "ghostty-linux/lib/ghostty-internal.so"]
+                  "ghostty-linux/share/terminfo/x/xterm-ghostty",
+                  "portal-web.so", "portal-host"]
+LINUX_BINARIES = ["portal.so", "ghostty-linux/lib/ghostty-internal.so", "portal-web.so",
+                  "portal-host"]
 TARGETS = {
     "macos-arm64": {
         "entries": ["licenses", "portal-build.eld", "portal-host", "portal.bundle"],
@@ -73,11 +77,11 @@ TARGETS = {
     },
     "linux-x86_64-gnu": {
         "entries": LINUX_ENTRIES, "required": LINUX_REQUIRED, "binaries": LINUX_BINARIES,
-        "executables": [], "cpu": "x86_64", "floor": {"glibc": "2.43"},
+        "executables": ["portal-host"], "cpu": "x86_64", "floor": {"glibc": "2.43"},
     },
     "linux-aarch64-gnu": {
         "entries": LINUX_ENTRIES, "required": LINUX_REQUIRED, "binaries": LINUX_BINARIES,
-        "executables": [], "cpu": "aarch64", "floor": {"glibc": "2.43"},
+        "executables": ["portal-host"], "cpu": "aarch64", "floor": {"glibc": "2.43"},
     },
 }
 
@@ -222,11 +226,12 @@ def version_key(text: str) -> tuple:
     return tuple(int(part) for part in text.split("."))
 
 
-def check_binary(root: Path, name: str, target: str) -> str:
+def check_binary(root: Path, name: str, target: str, wpe: bool = False) -> str:
     """Refuse a binary, NAME in the runtime ROOT, that would not run on every
-system TARGET claims."""
+system TARGET claims.  With WPE, this system has WPE WebKit, and the loader
+must find the web views' libraries too."""
     if "glibc" in TARGETS[target]["floor"]:
-        return check_elf(root, name, target)
+        return check_elf(root, name, target, wpe)
     path = root / name
     spec = TARGETS[target]
     found = macho(path)
@@ -251,7 +256,7 @@ system TARGET claims."""
 # where they are looked for, the soname, and the symbol versions needed.
 
 MACHINES = {62: "x86_64", 183: "aarch64"}
-ET_DYN, SHT_DYNAMIC, SHT_NOTE, SHT_GNU_VERNEED = 3, 6, 7, 0x6FFFFFFE
+ET_EXEC, ET_DYN, SHT_DYNAMIC, SHT_NOTE, SHT_GNU_VERNEED = 2, 3, 6, 7, 0x6FFFFFFE
 # The x86-64 levels a binary says it needs, in its GNU property note, which
 # GCC and binutils write and glibc's loader enforces: x86-64 itself, then
 # v2, v3 (Haswell's AVX2) and v4 (AVX-512).
@@ -270,6 +275,15 @@ LINUX_SYSTEM_LIBRARIES = {
     "libharfbuzz.so.0", "libatk-1.0.so.0", "libcairo-gobject.so.2", "libcairo.so.2",
     "libgdk_pixbuf-2.0.so.0", "libgio-2.0.so.0", "libgobject-2.0.so.0", "libglib-2.0.so.0",
     "libgmodule-2.0.so.0", "libwayland-client.so.0", "libEGL.so.1",
+}
+
+# Libraries a binary may load from the system that the system may lack: WPE
+# WebKit 2.0's, which only the web views load, and only at the first web
+# view.  Where they are missing, the rest of the runtime runs, and a web view
+# fails saying so.  Its older libwpe-1.0, which Debian's pkg-config names
+# for it, is not among them: Arch, for one, does not install it.
+OPTIONAL_LIBRARIES = {
+    "portal-web.so": {"libWPEWebKit-2.0.so.1", "libsoup-3.0.so.0"},
 }
 
 
@@ -371,12 +385,16 @@ $ORIGIN, its own directory, expanded."""
     return places
 
 
-def check_elf(root: Path, name: str, target: str) -> str:
+def check_elf(root: Path, name: str, target: str, wpe: bool = False) -> str:
     spec = TARGETS[target]
     found = elf(root / name)
     if found["machine"] != spec["cpu"]:
         raise Refusal(f"{name} is for {found['machine']}, not {spec['cpu']}")
-    if found["type"] != ET_DYN:
+    # An executable may be position-dependent, as Bun's are.
+    if name in spec["executables"]:
+        if found["type"] not in (ET_EXEC, ET_DYN):
+            raise Refusal(f"{name} is not an executable")
+    elif found["type"] != ET_DYN:
         raise Refusal(f"{name} is not a shared object")
     if found["rpath"]:
         raise Refusal(f"{name} has an RPATH, {':'.join(found['rpath'])}, which overrides "
@@ -402,6 +420,7 @@ def check_elf(root: Path, name: str, target: str) -> str:
     if newest and glibc_version(newest) > version_key(floor):
         raise Refusal(f"{name} needs {newest}, newer than the floor, glibc {floor}")
     places = search_paths(root, name, found)
+    optional = OPTIONAL_LIBRARIES.get(name, set())
     own, system = [], []
     for library in found["needed"]:
         inside = next((place / library for place in places if (place / library).is_file()), None)
@@ -410,12 +429,13 @@ def check_elf(root: Path, name: str, target: str) -> str:
                 raise Refusal(f"{name} needs {library}, and the runtime's "
                               f"{inside.relative_to(root)} has another soname")
             own.append((library, inside))
-        elif library in LINUX_SYSTEM_LIBRARIES:
+        elif library in LINUX_SYSTEM_LIBRARIES or library in optional:
             system.append(library)
         else:
             raise Refusal(f"{name} needs {library}, which is neither the system's nor "
                           "the runtime's")
-    found_by_loader = check_loader(root, name, own, spec["cpu"])
+    found_by_loader = check_loader(root, name, own, spec["cpu"],
+                                   set() if wpe else optional & set(found["needed"]))
     return (f"{name}: {found['machine']}{level}, {newest or 'no glibc versions'} at most"
             f"{', also ' + ', '.join(others) if others else ''}; "
             f"system libraries {', '.join(system) or 'none'}"
@@ -425,31 +445,55 @@ def check_elf(root: Path, name: str, target: str) -> str:
             + found_by_loader)
 
 
-def check_loader(root: Path, name: str, own: list, cpu: str) -> str:
+def check_loader(root: Path, name: str, own: list, cpu: str, optional: set = frozenset()) -> str:
     """Ask the system's loader, through ldd, where it finds each library
 of the binary NAME, when this is a Linux machine of its CPU: the runtime's
-must be found in ROOT, and none missing."""
+must be found in ROOT, and none missing but those OPTIONAL, which the
+system may lack.  The loader binds every symbol too, and must find each
+one, unless an optional library is missing, whose symbols are then not
+there to find; and every symbol version, which a library it finds has or
+is too old."""
     if not sys.platform.startswith("linux") or platform.machine() != cpu:
         return "; the loader not asked: this is not a Linux machine of its CPU"
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith("LD_")}
-    result = subprocess.run(["ldd", str(root / name)], capture_output=True, text=True,
+    result = subprocess.run(["ldd", "-r", str(root / name)], capture_output=True, text=True,
                             env=environment)
-    if result.returncode != 0:
-        raise Refusal(f"ldd cannot read {name}: {result.stderr.strip() or result.stdout.strip()}")
-    where = {}
-    for line in result.stdout.splitlines():
+    where, unbound, versions = {}, [], []
+    for line in (result.stdout + result.stderr).splitlines():
         match = re.match(r"\s*(\S+) => (.*?)(?: \(0x[0-9a-f]+\))?$", line)
         if match:
             where[match.group(1)] = match.group(2)
+        elif "undefined symbol:" in line:
+            unbound.append(line.split("undefined symbol:", 1)[1].split()[0].rstrip(","))
+        elif (version := re.search(r": (\S+): version `([^']+)' not found", line)):
+            versions.append(f"{version.group(2)} in {version.group(1)}")
+    # ldd exits 0 though a library or symbol is missing, and not where it
+    # cannot read the binary at all.
+    if result.returncode != 0 or not where:
+        raise Refusal(f"ldd cannot read {name}: {result.stderr.strip() or result.stdout.strip()}")
+    if versions:
+        raise Refusal(f"the loader does not find {', '.join(versions)} for {name}")
     missing = [library for library, place in where.items() if place == "not found"]
+    absent = [library for library in missing if library in optional]
+    missing = [library for library in missing if library not in optional]
     if missing:
         raise Refusal(f"the loader does not find {', '.join(missing)} for {name}")
+    if unbound and not absent:
+        raise Refusal(f"the loader does not find {len(unbound)} symbols for {name}: "
+                      f"{', '.join(unbound[:5])}")
     for library, inside in own:
         if os.path.realpath(where.get(library, "")) != os.path.realpath(inside):
             raise Refusal(f"the loader finds {library} for {name} at "
                           f"{where.get(library, 'no place')}, not in the runtime")
-    return f"; the loader finds {len(where)} libraries, the runtime's in it"
+    found = len(where) - len(absent)
+    answer = f"; the loader finds {found} libraries, the runtime's in it"
+    if absent:
+        answer += (f", and not {', '.join(absent)}, which this system lacks: "
+                   f"{name} loads where it has them")
+    else:
+        answer += ", and every symbol"
+    return answer
 
 
 # Packing.
@@ -606,7 +650,7 @@ def pack(build: Path, out: Path, commit: str, tag: str | None, target: str) -> P
 # Unpacking.
 
 def check_unpacked(destination: Path, archive: Path, manifest: dict, spec: dict,
-                   count: int, digest: str) -> None:
+                   count: int, digest: str, wpe: bool = False) -> None:
     """Check the runtime unpacked in DESTINATION against its MANIFEST."""
     entry = manifest["archives"][0]
     tops = sorted(path.name for path in destination.iterdir())
@@ -628,7 +672,7 @@ def check_unpacked(destination: Path, archive: Path, manifest: dict, spec: dict,
           f"SHA-256 {digest}")
     print(f"  version {record['version']}, identity {record['identity']}")
     for name in spec["binaries"]:
-        print("  " + check_binary(destination, name, entry["target"]))
+        print("  " + check_binary(destination, name, entry["target"], wpe))
 
 
 def of_runtime(name: str, directory: bool, spec: dict) -> bool:
@@ -639,7 +683,7 @@ an entry is in."""
                for entry in spec["entries"])
 
 
-def unpack(manifest_path: Path, destination: Path) -> None:
+def unpack(manifest_path: Path, destination: Path, wpe: bool = False) -> None:
     try:
         manifest = check_manifest(json.loads(manifest_path.read_text()))
     except (OSError, ValueError) as error:
@@ -688,7 +732,7 @@ def unpack(manifest_path: Path, destination: Path) -> None:
         destination.mkdir(parents=True, exist_ok=True)
         try:
             extract(tar, members, destination.resolve())
-            check_unpacked(destination, archive, manifest, spec, len(members), digest)
+            check_unpacked(destination, archive, manifest, spec, len(members), digest, wpe)
         except Refusal:
             if made:
                 shutil.rmtree(made)
@@ -714,6 +758,9 @@ def main(arguments: list) -> int:
     unpacking = commands.add_parser("unpack", help="check an archive and unpack it elsewhere")
     unpacking.add_argument("manifest", type=Path)
     unpacking.add_argument("destination", type=Path)
+    unpacking.add_argument("--wpe", action="store_true",
+                           help="this system has WPE WebKit 2.0: the loader must find the "
+                           "web views' libraries too")
     options = parser.parse_args(arguments)
     try:
         if options.command == "pack":
@@ -721,7 +768,7 @@ def main(arguments: list) -> int:
                 raise Refusal(f"--commit {options.commit} is not a full commit")
             pack(options.build, options.out, options.commit, options.tag, options.target)
         else:
-            unpack(options.manifest, options.destination)
+            unpack(options.manifest, options.destination, options.wpe)
     except Refusal as refusal:
         print(f"runtime-archive: {refusal}", file=sys.stderr)
         return 1

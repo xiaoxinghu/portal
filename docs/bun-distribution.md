@@ -21,7 +21,16 @@ On Linux the host serves web views' hosted apps, so the build makes it as the
 Mac's does where it makes web views, where pkg-config finds WPE WebKit's
 `wpe-webkit-2.0` and `wpe-platform-2.0`. Without them the build makes no host
 and needs no Bun: CMake runs the host's Bun tests with `BUN` or a `bun` on
-`PATH`, and reports them skipped without one.
+`PATH`, and reports them skipped without one. The Linux runtime archives
+are built with web views, so they hold the host too. Their x86-64 host is
+compiled with Bun's baseline build, which
+`PORTAL_BUN_PLATFORM=linux-x64-baseline` chooses: on the AVX2 runner that
+builds it, `tools/resolve-bun.sh` would choose the AVX2 build, and the host
+would stop on a CPU without AVX2. No Bun runs on every x86-64 CPU: the
+baseline build needs Nehalem's SSE4.2 and POPCNT, x86-64-v2, and dies on
+QEMU's `qemu64` with an illegal instruction. So on x86-64 the host needs
+x86-64-v2, every Intel CPU since 2008 and AMD's since 2011, while the
+module, Ghostty and the web views need only x86-64.
 This follows the native package installation research, which preferred an
 Emacs-owned persistent cache to a per-checkout directory.
 

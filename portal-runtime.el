@@ -72,11 +72,14 @@ Only an https URL is accepted.  Tests serve their own assets here.")
                        :entries '("licenses" "portal-build.eld" "portal.so"
                                   "ghostty-linux/lib/ghostty-internal.so"
                                   "ghostty-linux/lib/libghostty.so"
-                                  "ghostty-linux/share/ghostty" "ghostty-linux/share/terminfo")
+                                  "ghostty-linux/share/ghostty" "ghostty-linux/share/terminfo"
+                                  "portal-web.so" "portal-host")
                        :files '("licenses/LICENSE" "licenses/README.md" "portal.so"
                                 "ghostty-linux/lib/libghostty.so"
                                 "ghostty-linux/share/ghostty/shell-integration"
-                                "ghostty-linux/share/terminfo/x/xterm-ghostty")
+                                "ghostty-linux/share/terminfo/x/xterm-ghostty"
+                                "portal-web.so" "portal-host")
+                       :executables '("portal-host")
                        :needs "glibc 2.43 or newer, with the system's GTK 3, Wayland \
 and EGL"))))
     (list '("macos-arm64"
@@ -98,7 +101,11 @@ runtime has, :files, which are `portal-build--artifacts' on its own
 system; those that must be executable, :executables; and, where a
 system's libraries take part, what it needs of the system, :needs.
 A Linux runtime is one per CPU, for every glibc system of its floor or
-newer, whatever the distribution or desktop.")
+newer, whatever the distribution or desktop.  It holds the web views,
+portal-web.so, and the app host too, which a build makes only where
+WPE WebKit's development files are: the web views need the system's
+WPE WebKit 2.0 when the first one opens, and the module, its terminals
+and the host do not.")
 
 (defconst portal-runtime--manifest-limit 65536
   "The most bytes a manifest may have.")

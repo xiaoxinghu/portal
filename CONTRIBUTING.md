@@ -177,7 +177,11 @@ WPEPlatform API (Arch's `wpewebkit`, 2.54 here), and says "Web views: none"
 when it does not. Such a build has no web views, and `M-x portal-build`
 and a web view say what to install; at run time a web view needs WPE
 WebKit's library, `libWPEWebKit-2.0.so.1`, and fails, saying so, without
-it. WPE WebKit stays the system's: Portal ships none of it.
+it. WPE WebKit stays the system's: Portal ships none of it. Both objects
+link with `--as-needed`, so they need only the libraries they call, not
+every one pkg-config names: Debian's `wpe-webkit-2.0` names `wpe-1.0`,
+whose library Arch does not install, and a runtime archive built on Debian
+runs on Arch.
 
 A build needs:
 
@@ -452,7 +456,12 @@ chooses the Bun that compiles it with
 Bun cached in `build/tools/` (or `PORTAL_TOOLS_DIR`), downloaded and verified
 when missing. It never takes a `bun` from `PATH`, however new: the host
 contains the Bun that compiled it, so a release ships the Bun its tag's
-manifest names. `PORTAL_BUN_DOWNLOAD=0` disables the download. A
+manifest names. `PORTAL_BUN_DOWNLOAD=0` disables the download. The pinned
+Bun is the manifest's build for this machine, on x86-64 the AVX2 one where
+the CPU has AVX2; `PORTAL_BUN_PLATFORM` names another of the manifest's
+builds, as the Linux runtime archive's x86-64 build does with
+`linux-x64-baseline`, so that its host runs without AVX2 (Bun's baseline
+still needs x86-64-v2). A
 `-DBUN=/absolute/path/to/bun` argument is an explicit choice, like `BUN`.
 Plain `cmake` asks `tools/resolve-bun.sh` too, records its choice, and
 chooses again if that file disappears; run `cmake --fresh --preset dev` to
