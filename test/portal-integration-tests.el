@@ -111,6 +111,18 @@ its field.  Wait for that, as a person's next key would."
               (portal-integration-test--emacs-input)))
         (portal-terminal-close-all)))))
 
+(defun portal-integration-test--read-pid (receipt)
+  "Wait until RECEIPT holds a full PID line and return it as a number."
+  (let (pid)
+    (portal-terminal-test--wait
+     (lambda ()
+       (when (file-exists-p receipt)
+         (with-temp-buffer
+           (insert-file-contents receipt)
+           (when (string-match "\\`\\([0-9]+\\)\n" (buffer-string))
+             (setq pid (string-to-number (match-string 1 (buffer-string)))))))))
+    pid))
+
 (ert-deftest portal-integration-frame-deletion-hides-terminal-and-web-views ()
   :tags '(:gui)
   (skip-unless (eq window-system 'ns))
@@ -125,9 +137,7 @@ its field.  Wait for that, as a person's next key would."
           (setq terminal-id (portal-view-target) terminal-buffer (current-buffer))
           (portal-terminal-test--paste
            (format "echo $$ > %s" (shell-quote-argument receipt)) t terminal-id)
-          (portal-terminal-test--wait (lambda () (file-exists-p receipt)))
-          (setq pid (with-temp-buffer (insert-file-contents receipt)
-                                     (string-to-number (buffer-string))))
+          (setq pid (portal-integration-test--read-pid receipt))
           (should (process-attributes pid))
           (select-window (split-window-right))
           (portal-open-url portal-integration-test--page)
@@ -145,9 +155,7 @@ its field.  Wait for that, as a person's next key would."
           (delete-file receipt)
           (portal-terminal-test--paste
            (format "echo $$ > %s" (shell-quote-argument receipt)) t terminal-id)
-          (portal-terminal-test--wait (lambda () (file-exists-p receipt)))
-          (should (= pid (with-temp-buffer (insert-file-contents receipt)
-                                           (string-to-number (buffer-string)))))
+          (should (= pid (portal-integration-test--read-pid receipt)))
           ;; The command gives the keyboard back to Emacs, the shell still live.
           (call-interactively #'portal-terminal-unfocus)
           (should-not (plist-get (portal-terminal-test--state terminal-id) :focused))
