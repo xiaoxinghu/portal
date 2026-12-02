@@ -518,9 +518,12 @@ pkg-config's egl, such as libglvnd's")
     target_compile_definitions(portal-module PRIVATE PORTAL_TERMINAL_ENGINE PORTAL_WEB_TOOLKIT)
     target_compile_options(portal-module PRIVATE -Wall -Wextra -Werror)
     # A primitive of portal.h that the backend lacks fails the link here, not a
-    # call in Emacs later; and only Emacs's entry points leave the module.
+    # call in Emacs later; and only Emacs's entry points leave the module. It
+    # needs only the libraries it calls: pkg-config's lists carry their own
+    # dependencies, which differ between distributions, and Debian's linker,
+    # unlike Ubuntu's, keeps them all unless told.
     set(module_exports "${CMAKE_SOURCE_DIR}/native/Linux/portal.map")
-    target_link_options(portal-module PRIVATE
+    target_link_options(portal-module PRIVATE -Wl,--as-needed
         -Wl,--no-undefined "-Wl,--version-script=${module_exports}")
     # The library is found from the module's own place, build/portal.so or
     # wherever an installed Portal keeps it, never from where it was built.
@@ -553,7 +556,10 @@ pkg-config's egl, such as libglvnd's")
             PkgConfig::portal_platform PkgConfig::ghostty_egl Threads::Threads)
         target_compile_options(portal-web PRIVATE -Wall -Wextra -Werror)
         set(web_exports "${CMAKE_SOURCE_DIR}/native/Linux/portal-web.map")
-        target_link_options(portal-web PRIVATE
+        # Only the libraries it calls, as the module: Debian's wpe-webkit-2.0
+        # requires wpe-1.0, which Arch does not install, so a runtime built
+        # there would otherwise need libwpe-1.0.so.1.
+        target_link_options(portal-web PRIVATE -Wl,--as-needed
             -Wl,--no-undefined "-Wl,--version-script=${web_exports}")
         set_target_properties(portal-web PROPERTIES
             C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
