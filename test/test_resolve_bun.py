@@ -146,6 +146,38 @@ class ResolveBunTests(unittest.TestCase):
         self.assert_chose(self.resolve(), cached, "Portal's cache")
         self.assertEqual(self.cache_entries(), [str(cached.relative_to(self.tools))])
 
+    def test_a_named_platform_replaces_the_machines(self):
+        # A release's x86-64 host is compiled with the baseline Bun, which
+        # runs on any x86-64 CPU, even on a builder whose CPU has AVX2.
+        chosen = self.resolve(PORTAL_BUN_PLATFORM="linux-x64-baseline")
+        self.assertEqual(chosen.returncode, 0, chosen.stderr)
+        self.assertIn("PORTAL_BUN_PLATFORM chooses Bun's linux-x64-baseline build",
+                      chosen.stderr)
+        self.assertIn("downloading Bun 1.3.14 for linux-x64-baseline", chosen.stderr)
+        self.assertEqual(Path(chosen.stdout.strip()),
+                         self.tools / "bun" / PINNED / "linux-x64-baseline" / "bun")
+        self.assert_chose(self.resolve(PORTAL_BUN_PLATFORM="linux-x64-baseline"),
+                          chosen.stdout.strip(), "Portal's cache")
+        # The machine's own is another entry of the cache.
+        own = self.resolve()
+        self.assertEqual(own.returncode, 0, own.stderr)
+        self.assertNotIn("PORTAL_BUN_PLATFORM", own.stderr)
+        if not own.stdout.strip().endswith("/linux-x64-baseline/bun"):
+            self.assertNotEqual(own.stdout, chosen.stdout)
+        # BUN still wins.
+        explicit = fake_bun(self.root / "chosen dir" / "bun")
+        self.assert_chose(self.resolve(BUN=str(explicit), PORTAL_BUN_PLATFORM="linux-x64"),
+                          explicit, "BUN")
+
+    def test_a_named_platform_must_be_the_manifests(self):
+        for platform in ("linux-riscv64", "version", "../linux-x64", "linux-x64 x"):
+            with self.subTest(platform=platform):
+                result = self.resolve(PORTAL_BUN_PLATFORM=platform)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(f"PORTAL_BUN_PLATFORM={platform} names no build", result.stderr)
+        self.assertEqual(self.cache_entries(), [])
+
     def test_no_download_mode(self):
         result = self.resolve(PORTAL_BUN_DOWNLOAD="0")
         self.assertEqual(result.returncode, 1)
