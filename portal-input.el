@@ -445,6 +445,7 @@ current buffer's keymaps, as if typed there, and return it with its command."
         (pcase (car-safe last)
           ('portal-input-cancel (signal 'quit nil))
           ('portal-input-escape (cons keys #'portal-input-unfocus))
+          ('portal-input-literal (cons keys #'portal-input-send-trigger))
           (_ (cons keys (key-binding keys t))))))))
 
 (defvar portal-input--command-functions nil
@@ -520,12 +521,13 @@ for a chord the view did not use, read with the current buffer's keymaps."
             (portal-input--action "finish" target serial)
           (select-window origin)
           (if (eq (car event) 'portal-input-binding)
-              (let ((trigger (vector (car keys))))
+              (let* ((trigger (vector (car keys)))
+                     (binding (lookup-key (if (bound-and-true-p portal-terminal--quick-root)
+                                              (cdr portal-terminal--native-maps)
+                                            (car portal-terminal--native-maps))
+                                          trigger)))
                 (portal-input--run target serial trigger
-                                   (lookup-key (if (bound-and-true-p portal-terminal--quick-root)
-                                                   (cdr portal-terminal--native-maps)
-                                                 (car portal-terminal--native-maps))
-                                               trigger)))
+                                   (unless (eq binding 'portal-terminal-emacs) binding)))
             (portal-input--run target serial
                                (vector (portal-input--event (car keys) (cadr keys))) nil)))))))
 

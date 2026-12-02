@@ -86,7 +86,8 @@ other TUIs use the real protocol engine, not Emacs text, WebKit or Bun.
 
 - Click or press `RET` in the terminal buffer to focus it.
 - The shell gets typing, Escape and Control/Option chords such as
-  `C-g`, `C-c` and tmux's `C-b`. Emacs handles `M-x` and Command chords in the terminal buffer,
+  `C-g`, `C-c` and tmux's `C-b`. Emacs handles Command chords and
+  `portal-terminal-emacs-keys` (`M-x` by default) in the terminal buffer,
   then returns focus.
 - Control-backtick (configurable via `portal-input-escape-key`),
   Escape twice [once turned on](keyboard.md#escape-twice), or
