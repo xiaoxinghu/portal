@@ -234,12 +234,19 @@ static struct cut cut_of(struct portal_placement place, int32_t pane_width, int3
     return cut;
 }
 
+/* Whether VIEW's pane itself changed size.  Hyprland applies a viewport's new
+   destination size only with a buffer, so a pane resize cannot pass frames over
+   while a grid swap holds the frame.  The caller holds the lock. */
+static bool pane_resizing(const struct portal_view *view)
+{
+    return view->wanted.width != view->applied.width || view->wanted.height != view->applied.height;
+}
+
 /* Whether VIEW's frames go at a new place in its pane: a new size of the
    pane or of the frames.  The caller holds the lock. */
 static bool resizing(const struct portal_view *view)
 {
-    return view->wanted.width != view->applied.width || view->wanted.height != view->applied.height
-        || !same_place(view->wanted_place, view->applied_place);
+    return pane_resizing(view) || !same_place(view->wanted_place, view->applied_place);
 }
 
 /* Whether a frame WIDTH by HEIGHT is the one VIEW's content draws for
@@ -261,7 +268,8 @@ static bool for_wanted(const struct portal_view *view, int32_t width, int32_t he
 static bool ready(struct portal_view *view)
 {
     pthread_mutex_lock(&view->lock);
-    bool resized = resizing(view) && !view->holding_frame;
+    bool resized = pane_resizing(view)
+                || (!view->holding_frame && !same_place(view->wanted_place, view->applied_place));
     /* A frame held since before the view was last hidden is not one the
        content drew for this change. */
     bool has = view->held_buffer && !view->held_stale
@@ -411,7 +419,8 @@ enum portal_presented portal_linux_present(struct portal_view *view, struct wl_b
     pthread_mutex_lock(&view->lock);
     if (!view->surface || !view->wanted.shown) {
         result = PORTAL_REFUSED;
-    } else if (view->holding_frame && view->applied.shown && view->showing) {
+    } else if (view->holding_frame && view->applied.shown && view->showing
+               && !(pane_resizing(view) && for_wanted(view, width, height))) {
         result = PORTAL_PASSED;
     } else if (!view->applied.shown || (resizing(view) && for_wanted(view, width, height))) {
         if (view->held_buffer && view->held_buffer != buffer)

@@ -309,11 +309,11 @@ void portal_linux_view_repaint(struct portal_view *view);
    with the first frame presented for it, the content's frames being of
    PLACEMENT's size; unplaced, of the pane's.  On the module thread. */
 void portal_linux_view_place(struct portal_view *view, struct portal_placement placement);
-/* While HOLD, VIEW keeps the frame it shows on the screen, cut to its pane
-   as the pane and the placement change, and its window waits for no frame
-   of its content's, which are passed over (PORTAL_PASSED): the content
-   draws again once it is let go, for its next frame to show.  On the
-   module thread. */
+/* While HOLD, VIEW keeps the frame it shows on the screen across placement
+   changes, passing over its content's frames (PORTAL_PASSED) without making its
+   window wait, except when the pane itself resizes (where Hyprland needs an
+   attached buffer to apply the new viewport size): the content draws again once
+   it is let go, for its next frame to show.  On the module thread. */
 void portal_linux_view_hold(struct portal_view *view, bool hold);
 /* VIEW, which has a backdrop, shows it in RED, GREEN and BLUE, from 0 to
    255, at ALPHA from 0 to 1, from the next paint on.  On the module
