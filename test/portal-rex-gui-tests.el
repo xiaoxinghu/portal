@@ -362,6 +362,49 @@ its messages: only the module's record can bring them."
         (when (get-buffer "*sidebar-gui-file*") (kill-buffer "*sidebar-gui-file*"))
         (mapc #'portal-rex-disconnect (portal-rex-connections))))))
 
+(ert-deftest portal-rex-gui-sidebar-keys-rename-through-the-minibuffer ()
+  :tags '(:gui)
+  (portal-fake-rex-with (server)
+    (let* ((connection (portal-rex-connect (portal-fake-rex-socket server)))
+           (terminal (portal-rex-block-buffer connection "block:fake-1"))
+           (portal-terminal-sidebar-preview nil)
+           (portal-terminal-sidebar--folded nil)
+           (file (generate-new-buffer "*sidebar-keys-file*")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (switch-to-buffer file)
+            (portal-terminal-sidebar-select)
+            (let ((sidebar (selected-window)))
+              ;; Real command-loop keys, including the rename prompt, rather
+              ;; than calling handlers or replacing the minibuffer reader.
+              (execute-kbd-macro (kbd "M-< n r C-a C-k api RET"))
+              (portal-rex-gui-tests--wait
+               (lambda () (equal (buffer-name terminal) "*rex: fake/api*")))
+              (should (eq (selected-window) sidebar))
+              (should (eq (portal-terminal-sidebar-entry-at-point) terminal))
+              (execute-kbd-macro (kbd "p r C-a C-k work RET"))
+              (portal-rex-gui-tests--wait
+               (lambda () (equal (buffer-name terminal) "*rex: work/api*")))
+              (should (eq (selected-window) sidebar))
+              (execute-kbd-macro (kbd "TAB"))
+              (should (eq (portal-terminal-sidebar--at 'portal-terminal-sidebar-heading) 'folded))
+              (execute-kbd-macro (kbd "<right> <right>"))
+              (should (eq (portal-terminal-sidebar-entry-at-point) terminal))
+              (execute-kbd-macro (kbd "v"))
+              (should portal-terminal-sidebar-preview)
+              (portal-rex-gui-tests--wait
+               (lambda () (get-buffer-window terminal)))
+              (execute-kbd-macro (kbd "v"))
+              (should-not portal-terminal-sidebar-preview)
+              (should (get-buffer-window file))
+              (execute-kbd-macro (kbd "q"))
+              (should-not (get-buffer-window portal-terminal-sidebar--name))
+              (should (eq (current-buffer) file))))
+        (when (get-buffer portal-terminal-sidebar--name) (kill-buffer portal-terminal-sidebar--name))
+        (kill-buffer file)
+        (mapc #'portal-rex-disconnect (portal-rex-connections))))))
+
 ;;; A block's screen
 
 (declare-function portal--terminal-text "portal-terminal" (target))
