@@ -58,7 +58,8 @@ pid=$!
 stop() {
     children=$(pgrep -P "$pid" || :)
     kill -KILL "$pid" 2>/dev/null || :
-    for child in $children; do kill -KILL -- "-$child" "$child" 2>/dev/null || :; done
+    # No "--": dash's kill takes it for a process and kills nothing.
+    for child in $children; do kill -KILL "-$child" "$child" 2>/dev/null || :; done
 }
 trap stop EXIT
 started=$(date +%s)
