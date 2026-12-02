@@ -567,8 +567,10 @@ jobs:
       - name: Start the build's container
         run: |
           docker pull -q "$DEBIAN_IMAGE"
-          docker run -d --name portal-debian -v "$RUNNER_TEMP:$RUNNER_TEMP" -v "$PWD:$PWD" \
-              -w "$PWD" "$DEBIAN_IMAGE" sleep infinity
+          # With an init that reaps what the checks kill and orphan, as a
+          # system's does: the gui-runner suite asks whether they are gone.
+          docker run -d --init --name portal-debian -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+              -v "$PWD:$PWD" -w "$PWD" "$DEBIAN_IMAGE" sleep infinity
           docker exec -e DEBIAN_FRONTEND portal-debian bash -euo pipefail -c '
             apt-get update -q >/dev/null
             apt-get install -y -q --no-install-recommends \
@@ -578,12 +580,14 @@ jobs:
                 libwpewebkit-2.0-dev >/dev/null
           '
           # The runner's user, with a home of its own, so that what it
-          # writes in the checkout and the logs stays the runner's.
+          # writes in the checkout and the logs stays the runner's; and the
+          # runner's UTF-8 locale, in which Emacs truncates with an ellipsis.
           docker exec portal-debian groupadd -o -g "$(id -g)" portal
           docker exec portal-debian useradd -m -o -u "$(id -u)" -g "$(id -g)" portal
           cat >"$IN_DEBIAN" <<'EOF'
           #!/bin/sh
-          exec docker exec -i -u portal -e HOME=/home/portal -e EMACS -e EMACS_INCLUDE -e ZIG \
+          exec docker exec -i -u portal -e HOME=/home/portal -e LANG=C.UTF-8 \
+              -e EMACS -e EMACS_INCLUDE -e ZIG \
               -e ZIG_GLOBAL_CACHE_DIR -e PORTAL_TOOLS_DIR -e BUN_INSTALL_CACHE_DIR \
               -e PORTAL_BUN_PLATFORM -e PORTAL_TEST_LOGS -e PORTAL_TEST_EXPENSIVE \
               -e EMACS_TEST_VERBOSE -e CI -e GITHUB_ACTIONS -w "$PWD" portal-debian "$@"
