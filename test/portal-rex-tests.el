@@ -4217,10 +4217,12 @@ The windows are as they were after, and the sidebar's buffer is killed."
       (replace-regexp-in-string " +" " " (string-trim (thing-at-point 'line t))))))
 
 (defun portal-rex-tests--sidebar-drawn (connection)
-  "Handle what CONNECTION's server has sent, then let the sidebar's timer run.
-No key is pressed: Emacs waits, as for input."
+  "Handle what CONNECTION's server has sent, then flush any pending redraw timer."
   (portal-rex-tests--settle connection)
-  (sleep-for 0.25))
+  (when (timerp portal-terminal-sidebar--timer)
+    (let ((timer portal-terminal-sidebar--timer))
+      (cancel-timer timer)
+      (apply (timer--function timer) (timer--args timer)))))
 
 (defun portal-rex-tests--own-terminal (name)
   "Return a buffer named NAME that is one of Portal's own terminals to the lists.
