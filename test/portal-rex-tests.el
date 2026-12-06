@@ -1277,14 +1277,15 @@ FOREGROUND is the process's fields, nil for none."
       (should (equal (mapcar #'buffer-name buffers)
                      '("*rex: work/shell*" "*rex: work/fidelity*"
                        "*rex: work/Block 0123abcd*" "*rex: work/shell*<2>")))
-      ;; A block named later shows its name.
-      (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "hook")
+      ;; Even a name that differs from the default only in case wins.
+      (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "Shell")
                                 (portal-rex-tests--block "2" "fidelity")
                                 (portal-rex-tests--block "3" "Block 0123abcd")
                                 (portal-rex-tests--block "4" "shell"))
       (portal-rex-tests--session-event server "a" "session_view_changed")
       (portal-rex-tests--settle connection)
-      (should (equal (portal-terminal-sidebar--label (car buffers)) "hook")))))
+      (let ((case-fold-search t))
+        (should (equal (portal-terminal-sidebar--label (car buffers)) "Shell"))))))
 
 (ert-deftest portal-rex-a-blocks-title-follows-its-events ()
   (portal-rex-tests--with (server)

@@ -403,7 +403,8 @@ and the last eight hex digits of its ID.")
 A block has when its label is not one Rex gives by default; a terminal
 of Portal's own, when its buffer's name is not the one Portal gave it."
   (if (buffer-local-value 'portal-rex-block-connection buffer)
-      (let ((label (buffer-local-value 'portal-rex--block-label buffer)))
+      (let ((label (buffer-local-value 'portal-rex--block-label buffer))
+            (case-fold-search nil))
         (not (or (null label)
                  (string-match-p portal-terminal-sidebar--block-default-label label))))
     (not (equal (buffer-name buffer)
