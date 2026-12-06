@@ -31,6 +31,14 @@ never by the shell changing directory.")
 (defvar-local portal-terminal--directory nil
   "The terminal's working directory: the last its shell reported, or its start.")
 (defvar-local portal-terminal--title nil "The title its program set last, or nil.")
+(defvar-local portal-terminal--described-title nil
+  "The title its terminal last described, or nil.
+A description takes the title only when this changes, as it takes the
+program: a Rex block's is followed by Emacs too, shown or not.")
+(defvar-local portal-terminal--named-by-portal nil
+  "The name Portal gave this terminal's buffer, or nil if it was given one.
+While the buffer keeps it, the terminal has no name of its own, and the
+sidebar shows its title instead.")
 (defvar-local portal-terminal--program nil
   "The executable of the process in the foreground of its terminal, or nil.
 That is the shell at a prompt and the program while one runs.")
@@ -57,9 +65,9 @@ value is a number that orders such buffers by when they were made.")
   "Functions called with what a terminal described, in its buffer.
 They run each time Portal caches a terminal's facts, after it has, with
 the plist `portal--inspect' returned.  They also run when Portal learns
-a terminal's program elsewhere, as from a Rex server for a block, with a
-plist of `:program' alone, and when a terminal is assigned a project,
-with a plist of `:project' alone.")
+a terminal's program or title elsewhere, as from a Rex server for a
+block, with a plist of `:program' or `:title' alone, and when a
+terminal is assigned a project, with a plist of `:project' alone.")
 (defvar portal-terminal--native-maps)
 (declare-function portal-terminal-refresh-bindings "portal-terminal-bindings" ())
 (declare-function portal-terminal-quick--display "portal-terminal-quick" (buffer))
@@ -292,10 +300,11 @@ is noted within about a second of starting.
 
 A terminal whose program runs elsewhere, a Rex block, has a buffer
 before its view first opens: until then, Portal knows only its name,
-project, directory, program and status.  Its `:program' is the
+project, directory, title, program and status.  Its `:program' is the
 foreground process as Rex labels it, and its `:directory' the last one
-its program reported, or until one is, the foreground process's, each
-known for every block, shown or not, once the server has answered.  Its
+its program reported, or until one is, the foreground process's; these
+and its `:title' are known for every block, shown or not, once the
+server has answered.  Its
 `:project' is the one it was started in from Emacs, or assigned, never
 taken from its directory.
 
@@ -357,8 +366,12 @@ ordinary file commands, and `list-buffers-directory', for buffer lists."
       (unless (equal program portal-terminal--described-program)
         (setq portal-terminal--described-program program
               portal-terminal--program program))
-      (setq portal-terminal--title (and (stringp title) (not (string-empty-p title)) title)
-            portal-terminal--progress (and (stringp progress) (not (string-empty-p progress)) progress))
+      (setq title (and (stringp title) (not (string-empty-p title)) title))
+      (unless (equal title portal-terminal--described-title)
+        (setq portal-terminal--described-title title
+              portal-terminal--title title))
+      (setq portal-terminal--progress
+            (and (stringp progress) (not (string-empty-p progress)) progress))
       (when directory
         (setq portal-terminal--directory directory
               default-directory directory
@@ -458,6 +471,8 @@ QUICK-ROOT, or to the project of `default-directory', where it starts."
                   portal-terminal--directory directory
                   portal-terminal--project project
                   portal-terminal--quick-root quick-root
+                  portal-terminal--named-by-portal (and (not quick-root) (not name)
+                                                        (buffer-name))
                   portal-terminal--last-buffer previous)
             (portal-view-placard "terminal" "This terminal has ended."))
           (if quick-root

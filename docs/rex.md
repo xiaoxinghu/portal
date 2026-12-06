@@ -525,14 +525,16 @@ way. A block made to stay after its program ends, such as one started with
 `rex run --keep-open`, keeps its buffer, and its mode line shows
 `:exited` a quarter of a second later, as a local terminal's does.
 
-Until a window first shows a block's buffer, Portal knows its directory
-and its program, and neither its title nor its exit: the buffer is
-listed by its name, project, directory, program and
+Until a window first shows a block's buffer, Portal knows its directory,
+its program and its title, but not its exit: the buffer is listed by its
+name, project, directory, title, program and
 [status](#what-a-blocks-program-is-doing). The program is what tells an
-idle agent, which reports no status, from a shell, and the directory is
-what places a block among your projects, so Portal asks each block for
-both once it has a buffer, as it asks its status, without waiting for
-the answers, and again when a lost connection comes back; from then on
+idle agent, which reports no status, from a shell, the directory is
+what places a block among your projects, and the title is what the
+[sidebar](terminals.md#the-sidebar) shows for a block nobody named, so
+Portal asks each block for all three once it has a buffer, as it asks
+its status, without waiting for the answers, and again when a lost
+connection comes back; from then on
 the server's events keep them current, shown or not. The directory is
 found as for a shown block, the last one reported from this machine,
 else the foreground's, and becomes the buffer's `default-directory` when
@@ -540,14 +542,14 @@ it exists here; until the server has said, a block made elsewhere has
 your home as its `default-directory`. Straight after connecting, a block
 running Claude Code is `claude` in the chooser and the
 [sidebar](terminals.md#the-sidebar), in the directory it was started in.
-A server that cannot say leaves either unknown until a window shows the
-block, and says nothing. When a window first shows the buffer, Portal
+A server that cannot say leaves any of them unknown until a window shows
+the block, and says nothing. When a window first shows the buffer, Portal
 asks the block for each of its details once, and follows their changes
 from then on, whether a window shows it or not; while it is shown, the
-directory and the program are the ones told last, by the view or by
-Emacs, which hear of each change from the same events. Closing the view
-with `C-c C-k` forgets the title and exit until the view opens again;
-the directory and the program stay.
+directory, the program and the title are the ones told last, by the
+view or by Emacs, which hear of each change from the same events.
+Closing the view with `C-c C-k` forgets the exit until the view opens
+again; the directory, the program and the title stay.
 
 A block's project is not its directory's. As for any terminal, it is the
 project the block was started in from Emacs, or the one

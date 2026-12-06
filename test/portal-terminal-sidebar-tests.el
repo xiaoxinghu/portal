@@ -153,6 +153,36 @@ STATUS holds the other keys of `:status' in `portal-terminal-metadata'."
       (with-current-buffer portal-terminal-sidebar--name
         (should (equal (substring-no-properties (portal-terminal-sidebar--mode-line-count)) " 0 "))))))
 
+(ert-deftest portal-terminal-sidebar-shows-the-title-of-a-terminal-nobody-named ()
+  (portal-sidebar-test--environment
+    (let* ((file (current-buffer))
+           (plain (portal-sidebar-test--open "one/app"))
+           (named (portal-sidebar-test--open "two/app" "server"))
+           (title (lambda (buffer text)
+                    (portal-fake-native-report (buffer-local-value 'portal-view--target buffer)
+                                               :title text)
+                    (portal-sidebar-test--settle))))
+      (switch-to-buffer file)
+      (portal-terminal-sidebar)
+      (should (equal (portal-sidebar-test--rows) '("terminal: app" "server")))
+      ;; A title its program sets shows for the terminal with the name
+      ;; Portal gave it, on one line; a name given wins.
+      (funcall title plain "Fix the\nflaky test")
+      (funcall title named "π - workspace")
+      (should (equal (portal-sidebar-test--rows) '("Fix the flaky test" "server")))
+      ;; Its buffer keeps its name.
+      (should (equal (buffer-name plain) "*terminal: app*"))
+      ;; A title that changes shows; one cleared gives the name back.
+      (funcall title plain "Review the patch")
+      (should (equal (portal-sidebar-test--rows) '("Review the patch" "server")))
+      (funcall title plain "")
+      (should (equal (portal-sidebar-test--rows) '("terminal: app" "server")))
+      ;; Named by hand, by any rename, it shows its name.
+      (funcall title plain "Review the patch")
+      (with-current-buffer plain (rename-buffer "review"))
+      (portal-sidebar-test--settle)
+      (should (equal (portal-sidebar-test--rows) '("review" "server"))))))
+
 (ert-deftest portal-terminal-sidebar-marks-each-state ()
   (portal-sidebar-test--environment
     (let ((blocked (portal-sidebar-test--open "one/app" "asking"))
@@ -1190,6 +1220,45 @@ An example is the Emacs Lisp block after a line \"<!-- example: NAME -->\"."
         (dolist (timer (cl-set-difference timer-list timers))
           (when (eq (timer--function timer) #'portal-terminal-sidebar-refresh)
             (cancel-timer timer)))))))
+
+(ert-deftest portal-terminal-sidebar-puts-a-note-at-the-right-of-the-second-line ()
+  (portal-sidebar-test--environment
+    (let ((portal-terminal-sidebar-row-function portal-terminal-sidebar-row-function)
+          (file (current-buffer))
+          (asking (portal-sidebar-test--open "one/app" "asking"))
+          (working (portal-sidebar-test--open "one/app" "working"))
+          (shell (portal-sidebar-test--open "one/app" "shell")))
+      (portal-sidebar-test--status asking 'blocked :app "claude-code" :kind "permission")
+      (portal-sidebar-test--status working 'working :app "claude-code")
+      (cl-letf (((symbol-function 'portal-rex-session-label)
+                 (lambda (&optional buffer) (and (not (eq buffer shell)) "portal"))))
+        (switch-to-buffer file)
+        (eval (portal-sidebar-test--example "sidebar-row-session-line") t)
+        (portal-terminal-sidebar)
+        ;; The session under each block's label; what a waiting program
+        ;; waits for at the right of that line, under the mark; a working
+        ;; one, and a terminal with neither, keep one line or a bare one.
+        (should (equal (portal-sidebar-test--rows)
+                       '("C asking claude-code ●" "portal permission"
+                         "C working claude-code ⋯" "portal" "shell")))
+        (let ((lines (portal-sidebar-test--lines)))
+          (should (= (string-width (nth 0 lines)) (string-width (nth 1 lines))))
+          (should (string-prefix-p "    portal" (nth 1 lines))))
+        (with-current-buffer portal-terminal-sidebar--name
+          (goto-char (point-min))
+          (search-forward "permission")
+          (should (eq (get-text-property (match-beginning 0) 'face)
+                      (portal-terminal--status-face
+                       (buffer-local-value 'portal-terminal--status asking))))
+          (search-backward "portal")
+          (should (eq (get-text-property (point) 'face) 'shadow))
+          ;; Both lines are the one terminal's.
+          (should (eq (get-text-property (point) 'portal-terminal-sidebar-item) asking)))
+        ;; Too narrow for both, the note goes and the session stays.
+        (should (equal (portal-terminal-sidebar--line "    " "portal" nil "permission" 16)
+                       "    portal      "))
+        (should (equal (portal-terminal-sidebar--line "    " "portal" nil "permission" 22)
+                       "    portal  permission"))))))
 
 (ert-deftest portal-terminal-sidebar-mode-line-counts-statuses-and-total ()
   (portal-sidebar-test--environment

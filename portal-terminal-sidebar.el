@@ -392,13 +392,42 @@ buffer, the same text on every frame that shows it."
   "Return the frames with a window showing the sidebar, the current buffer."
   (delete-dups (mapcar #'window-frame (get-buffer-window-list nil 'nomini t))))
 
+(defconst portal-terminal-sidebar--block-default-label
+  "\\`\\(?:shell\\|Block [0-9a-f]\\{8\\}\\)?\\'"
+  "What a block's label is when nobody named it.
+Rex labels a new block `shell', and one whose label was cleared `Block'
+and the last eight hex digits of its ID.")
+
+(defun portal-terminal-sidebar--named-p (buffer)
+  "Return non-nil if terminal BUFFER has a name someone gave it.
+A block has when its label is not one Rex gives by default; a terminal
+of Portal's own, when its buffer's name is not the one Portal gave it."
+  (if (buffer-local-value 'portal-rex-block-connection buffer)
+      (let ((label (buffer-local-value 'portal-rex--block-label buffer))
+            (case-fold-search nil))
+        (not (or (null label)
+                 (string-match-p portal-terminal-sidebar--block-default-label label))))
+    (not (equal (buffer-name buffer)
+                (buffer-local-value 'portal-terminal--named-by-portal buffer)))))
+
+(defun portal-terminal-sidebar--title (buffer)
+  "Return the title terminal BUFFER's program set, on one line, or nil."
+  (when-let* ((title (buffer-local-value 'portal-terminal--title buffer))
+              (line (string-trim (replace-regexp-in-string "[[:cntrl:]]+" " " title)))
+              ((not (string-empty-p line))))
+    line))
+
 (defun portal-terminal-sidebar--label (buffer)
   "Return the name of terminal BUFFER's row.
-A block's label, or the buffer's name without its asterisks."
+The name someone gave it, a block's label or its buffer's; without one,
+the title its program set; without that, the name it was given by
+default.  A buffer's name is shown without its asterisks."
   (let ((label (buffer-local-value 'portal-rex--block-label buffer)))
-    (if (and label (not (string-empty-p label)))
-        label
-      (replace-regexp-in-string "\\`\\*\\|\\*\\(<[0-9]+>\\)?\\'" "\\1" (buffer-name buffer)))))
+    (or (and (not (portal-terminal-sidebar--named-p buffer))
+             (portal-terminal-sidebar--title buffer))
+        (if (and label (not (string-empty-p label)))
+            label
+          (replace-regexp-in-string "\\`\\*\\|\\*\\(<[0-9]+>\\)?\\'" "\\1" (buffer-name buffer))))))
 
 
 (defun portal-terminal-sidebar--mark (status)
@@ -484,7 +513,9 @@ It is called with the terminal's buffer, and returns a plist of the
 row's parts, each a string, its faces kept, or nil: `:icon', in a column
 at the left as wide as the widest icon; `:label'; `:note', at the right,
 left out on a row too narrow for it; `:mark', at the right end, never
-left out; and `:detail', a second line, under the label.  The row is
+left out; `:detail', a second line, under the label; and
+`:detail-note', at the right of the second line, under the mark, left
+out first on a line too narrow for it.  The row is
 drawn afresh when Portal sees a change, as when a terminal's status or
 program changes, and when the function gives other parts for a terminal
 that has changed; one that shows what changes alone, as the time does,
@@ -495,16 +526,17 @@ change one part."
   :type 'function
   :group 'portal-terminal)
 
-(defconst portal-terminal-sidebar--parts '(:icon :label :note :mark :detail)
+(defconst portal-terminal-sidebar--parts '(:icon :label :note :mark :detail :detail-note)
   "The parts of a row.")
 
 (defun portal-terminal-sidebar-default-row (buffer)
   "Return the parts of terminal BUFFER's row as Portal draws it.
 `:icon' is its program's icon, when every frame that shows the sidebar
-draws it, else the program's initial; `:label' the block's label or the
-buffer's name; `:note' the program's name when it has no icon; `:mark'
-the mark of its status, spaces without one, so a label is cut the same
-as a status comes and goes; and `:detail', for a blocked or failed
+draws it, else the program's initial; `:label' the name someone gave the
+terminal, a block's label or its buffer's, else its title, else the name
+it was given by default; `:note' the program's name when it has no icon;
+`:mark' the mark of its status, spaces without one, so a label is cut
+the same as a status comes and goes; and `:detail', for a blocked or failed
 terminal, what its program said.  See `portal-terminal-sidebar-row-function'."
   (let* ((status (buffer-local-value 'portal-terminal--status buffer))
          (state (plist-get status :state))
@@ -558,13 +590,15 @@ it is WIDTH columns wide.  PATH is that of the group it is in."
   (let* ((icon (truncate-string-to-width (or (plist-get row :icon) "") icon-width))
          (prefix (concat indent icon (make-string (- icon-width (string-width icon)) ?\s) "  "))
          (detail (plist-get row :detail))
+         (detail-note (plist-get row :detail-note))
          (lines (list (portal-terminal-sidebar--line
                        prefix (or (plist-get row :label) "") nil
                        (plist-get row :note) width (plist-get row :mark)))))
-    (when detail
+    (when (or detail detail-note)
       (setq lines (append lines (list (portal-terminal-sidebar--line
                                        (make-string (string-width prefix) ?\s)
-                                       (string-replace "\n" " " detail) nil nil width)))))
+                                       (string-replace "\n" " " (or detail "")) nil
+                                       detail-note width)))))
     (portal-terminal-sidebar--insert
      lines t
      'portal-terminal-sidebar-item buffer

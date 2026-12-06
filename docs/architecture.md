@@ -642,21 +642,22 @@ Emacs may read a `rex-block` record sent before the end after it, ahead
 of the `block_closed` behind it. The first paint
 asks for no palette, so the terminal keeps its theme's.
 
-Lisp knows a block's program and directory before the core does. It
-attaches to every block's events, shown or not (`event_scope` `all`), so
-`portal-rex.el` asks each listed block for its `process` and its `pwd`
-once, as it asks its status, and again after a loss, and follows
-`process_changed` and `pwd_changed` with the same `seq` rule, label and
+Lisp knows a block's program, directory and title before the core does.
+It attaches to every block's events, shown or not (`event_scope` `all`),
+so `portal-rex.el` asks each listed block for its `process`, its `pwd`
+and its `title` once, as it asks its status, and again after a loss, and
+follows `process_changed`, `pwd_changed` and `title_changed` with the
+same `seq` rule, label and
 directory rule as the core, besides root's `login`, which stands for a
 block that is starting and names neither program nor directory. A
 directory counts as the terminal's when it is an existing local one, as
 a local terminal's report does; it never changes the block's project.
 While the block is shown the core follows the same events, and the
-program told last is kept: `portal-terminal.el` takes a terminal's
-described program only when that description changes, so a record that
-says the same again, or nothing before the core has asked, keeps what
-Lisp heard since. An empty described directory changes nothing either.
-The title of a block not shown stays unknown.
+program and title told last are kept: `portal-terminal.el` takes a
+terminal's described program and title only when that description
+changes, so a record that says the same again, or nothing before the
+core has asked, keeps what Lisp heard since. An empty described
+directory changes nothing either.
 
 The stream and its terminal stay until the buffer goes, shown or not, so
 the first paint happens once per block per Emacs, and a buffer shown again
