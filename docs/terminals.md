@@ -291,11 +291,24 @@ Portal's own terminals follow, with no heading, in the order they were made:
  Z  terminal: workspace     zsh
 ```
 
-A row starts with its program's initial, dimmed, and the block's label, or
-the buffer's name without its asterisks; a terminal whose program is not
-known has the label alone. With a [Nerd Font](https://www.nerdfonts.com/),
-the program's icon takes the initial's place and stands for its name at the
-right. A row ends with the mark of what its
+A row starts with its program's initial, dimmed, and the terminal's name:
+the block's label, or the buffer's name without its asterisks. A terminal
+nobody named shows the title its program set instead, such as the summary
+Claude Code makes of its first prompt: a block while its label is one Rex
+gives by default (`shell`, or `Block` and eight hex digits), a terminal of
+Portal's own while its buffer keeps the name Portal gave it. A name given
+wins, by `portal-terminal-rename`, `rename-buffer`, Rex.app or
+`rex block rename`; the buffer's name never changes with the title. Any
+program can name its terminal this way by printing a title (OSC 2), so an
+agent's own prompt hook can title it with a model of your choosing:
+
+```sh
+printf '\033]2;%s\007' "$title" > /dev/tty
+```
+
+A terminal whose program is not known has the label alone.
+With a [Nerd Font](https://www.nerdfonts.com/), the program's icon takes
+the initial's place and stands for its name at the right. A row ends with the mark of what its
 [program is doing](rex.md#what-a-blocks-program-is-doing), in the pickers'
 faces and with `portal-terminal-status-marks`, a seen finished one dimmed; the mark's place is kept on a
 row without a status, so a label is cut the same as one comes and goes. The program is
@@ -524,9 +537,9 @@ that Rex session, empty or not.
 The sidebar is drawn afresh when Portal sees a change: a status, a
 session or block, a terminal that starts, ends or is renamed, and a
 terminal whose row the row function would now draw otherwise, faces
-included, or whose project, directory or program changed. Its title and
-progress are not followed: an agent's title spinner would redraw it ten
-times a second. For anything else your functions read, such as the time,
+included, or whose project, directory or program changed. A title
+redraws it only where a row shows it, at most ten times a second, and
+progress never does. For anything else your functions read, such as the time,
 call `portal-terminal-sidebar-refresh`, which draws it soon.
 A function that signals, or returns what is no entry or no row, never
 leaves the sidebar blank or breaks a timer: the sidebar says what went

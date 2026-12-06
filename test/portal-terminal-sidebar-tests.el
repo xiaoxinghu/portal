@@ -153,6 +153,36 @@ STATUS holds the other keys of `:status' in `portal-terminal-metadata'."
       (with-current-buffer portal-terminal-sidebar--name
         (should (equal (substring-no-properties (portal-terminal-sidebar--mode-line-count)) " 0 "))))))
 
+(ert-deftest portal-terminal-sidebar-shows-the-title-of-a-terminal-nobody-named ()
+  (portal-sidebar-test--environment
+    (let* ((file (current-buffer))
+           (plain (portal-sidebar-test--open "one/app"))
+           (named (portal-sidebar-test--open "two/app" "server"))
+           (title (lambda (buffer text)
+                    (portal-fake-native-report (buffer-local-value 'portal-view--target buffer)
+                                               :title text)
+                    (portal-sidebar-test--settle))))
+      (switch-to-buffer file)
+      (portal-terminal-sidebar)
+      (should (equal (portal-sidebar-test--rows) '("terminal: app" "server")))
+      ;; A title its program sets shows for the terminal with the name
+      ;; Portal gave it, on one line; a name given wins.
+      (funcall title plain "Fix the\nflaky test")
+      (funcall title named "π - workspace")
+      (should (equal (portal-sidebar-test--rows) '("Fix the flaky test" "server")))
+      ;; Its buffer keeps its name.
+      (should (equal (buffer-name plain) "*terminal: app*"))
+      ;; A title that changes shows; one cleared gives the name back.
+      (funcall title plain "Review the patch")
+      (should (equal (portal-sidebar-test--rows) '("Review the patch" "server")))
+      (funcall title plain "")
+      (should (equal (portal-sidebar-test--rows) '("terminal: app" "server")))
+      ;; Named by hand, by any rename, it shows its name.
+      (funcall title plain "Review the patch")
+      (with-current-buffer plain (rename-buffer "review"))
+      (portal-sidebar-test--settle)
+      (should (equal (portal-sidebar-test--rows) '("review" "server"))))))
+
 (ert-deftest portal-terminal-sidebar-marks-each-state ()
   (portal-sidebar-test--environment
     (let ((blocked (portal-sidebar-test--open "one/app" "asking"))

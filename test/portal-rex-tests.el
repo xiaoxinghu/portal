@@ -790,8 +790,9 @@ order."
 Each is returned once: a later call returns those asked for since.  The
 asks a list of blocks makes of each block are left out: those for its
 status unless STATUSES, those for its processes and its reported
-directory unless STATUSES is `programs'.  A kill's ask for processes comes straight after its ask for
-the input mode, and stays."
+directory and its title unless STATUSES is `programs'.  A kill's ask
+for processes comes straight after its ask for the input mode, and
+stays."
   ;; Requests are answered in order, and reports written in order.
   (portal-rex-call connection "server.version")
   (portal-fake-rex-command server :fragment 0)
@@ -809,6 +810,7 @@ the input mode, and stays."
                                (equal method "com.superlogical.terminal.program_status"))
                           (and (not (eq statuses 'programs))
                                (or (equal method "com.superlogical.terminal.pwd")
+                                   (equal method "com.superlogical.terminal.title")
                                    (and (equal method "com.superlogical.terminal.process")
                                         (not (equal previous
                                                     "com.superlogical.terminal.input_mode"))))))))
@@ -1017,13 +1019,13 @@ With no answer left, a question fails the test."
             (should (equal (portal-terminal--annotation buffer)
                            (propertize "  vim" 'face 'completions-annotations)))
             ;; Once its view closes, what it reported goes stale, but for
-            ;; its directory, and its program, which Emacs follows itself.
+            ;; its directory, program and title, which Emacs follows itself.
             (setq portal-view--target nil)
             (run-hooks 'portal-view-close-hook)
             (should (equal (portal-terminal-metadata)
                            (list :name "*rex: fake/shell*" :project nil :directory directory
-                                 :title nil :program "vim" :progress nil :exited nil :quick nil
-                                 :status nil))))
+                                 :title "vim notes" :program "vim" :progress nil :exited nil
+                                 :quick nil :status nil))))
         (delete-directory directory t)))))
 
 ;;; What a block runs, before a window shows it
@@ -1080,7 +1082,9 @@ FOREGROUND is the process's fields, nil for none."
                        "com.superlogical.terminal.process" "com.superlogical.terminal.process"
                        "com.superlogical.terminal.process"
                        "com.superlogical.terminal.pwd" "com.superlogical.terminal.pwd"
-                       "com.superlogical.terminal.pwd")))
+                       "com.superlogical.terminal.pwd"
+                       "com.superlogical.terminal.title" "com.superlogical.terminal.title"
+                       "com.superlogical.terminal.title")))
       ;; A block made later is asked once it has a buffer.
       (portal-fake-rex-command server :terminal "block:4"
                                :process (portal-rex-tests--shell 70 '(("vim" "vim"))))
@@ -1093,7 +1097,8 @@ FOREGROUND is the process's fields, nil for none."
       (should (equal (portal-rex-tests--program "*rex: work/notes*") "vim"))
       (should (equal (portal-rex-tests--asked server connection 'programs)
                      '("session.list_blocks" "com.superlogical.terminal.program_status"
-                       "com.superlogical.terminal.process" "com.superlogical.terminal.pwd"))))))
+                       "com.superlogical.terminal.process" "com.superlogical.terminal.pwd"
+                       "com.superlogical.terminal.title"))))))
 
 (ert-deftest portal-rex-a-blocks-program-follows-its-events ()
   (portal-rex-tests--with (server)
@@ -1184,7 +1189,7 @@ FOREGROUND is the process's fields, nil for none."
       (should (get-buffer "*rex: work/later*"))
       (should (equal (portal-rex-tests--asked server connection 'programs)
                      '("session.list_blocks" "com.superlogical.terminal.program_status"
-                       "com.superlogical.terminal.pwd"))))))
+                       "com.superlogical.terminal.pwd" "com.superlogical.terminal.title"))))))
 
 (ert-deftest portal-rex-a-shown-blocks-program-is-the-last-told ()
   ;; The native module describes a shown block's program from the same
@@ -1231,6 +1236,102 @@ FOREGROUND is the process's fields, nil for none."
                 (portal-rex-tests--settle connection)
                 (should-not (portal-rex-tests--program buffer)))
             (setq portal-view--target nil)))))))
+
+;;; A block's title, before a window shows it
+
+(defun portal-rex-tests--title (buffer)
+  "Return BUFFER's title, as its metadata gives it.  BUFFER is a buffer or its name."
+  (plist-get (portal-terminal-metadata (get-buffer buffer)) :title))
+
+(defun portal-rex-tests--titles (server block title)
+  "Make the fake SERVER's BLOCK say that its program set TITLE."
+  (portal-fake-rex-command server :block_event block :name "title_changed"
+                           :payload (list :title title :owner (list :pid 40 :name "claude"))))
+
+(ert-deftest portal-rex-a-blocks-title-is-known-before-it-is-shown ()
+  (portal-rex-tests--with (server)
+    (portal-fake-rex-command server :sessions [(:session_id "session:a" :label "work")])
+    (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "shell")
+                              (portal-rex-tests--block "2" "fidelity")
+                              (portal-rex-tests--block "3" "Block 0123abcd")
+                              (portal-rex-tests--block "4" "shell"))
+    (portal-fake-rex-command server :terminal "block:1" :title "Portal terminal auto-title hook")
+    (portal-fake-rex-command server :terminal "block:2" :title "π - workspace")
+    (portal-fake-rex-command server :terminal "block:3" :title "Fix\nthe build")
+    (portal-fake-rex-command server :terminal "block:4" :title "")
+    (let* ((connection (portal-rex-tests--connect server))
+           (buffers (mapcar (lambda (name) (portal-rex-block-buffer connection
+                                                                   (concat "block:" name)))
+                            '("1" "2" "3" "4"))))
+      (portal-rex-tests--settle connection)
+      (should-not (cl-some (lambda (buffer) (buffer-local-value 'portal-view--target buffer))
+                           buffers))
+      ;; Each block's title, no window having shown it; an empty one is none.
+      (should (equal (mapcar #'portal-rex-tests--title buffers)
+                     '("Portal terminal auto-title hook" "π - workspace" "Fix\nthe build" nil)))
+      ;; Its row shows a block's title while the block has the label Rex
+      ;; gives by default, on one line, and a name given otherwise.
+      (should (equal (mapcar #'portal-terminal-sidebar--label buffers)
+                     '("Portal terminal auto-title hook" "fidelity" "Fix the build" "shell")))
+      ;; Buffers keep their names: a title names nothing.
+      (should (equal (mapcar #'buffer-name buffers)
+                     '("*rex: work/shell*" "*rex: work/fidelity*"
+                       "*rex: work/Block 0123abcd*" "*rex: work/shell*<2>")))
+      ;; A block named later shows its name.
+      (portal-rex-tests--blocks server "a" (portal-rex-tests--block "1" "hook")
+                                (portal-rex-tests--block "2" "fidelity")
+                                (portal-rex-tests--block "3" "Block 0123abcd")
+                                (portal-rex-tests--block "4" "shell"))
+      (portal-rex-tests--session-event server "a" "session_view_changed")
+      (portal-rex-tests--settle connection)
+      (should (equal (portal-terminal-sidebar--label (car buffers)) "hook")))))
+
+(ert-deftest portal-rex-a-blocks-title-follows-its-events ()
+  (portal-rex-tests--with (server)
+    (portal-fake-rex-command server :terminal "block:fake-1" :title "first")
+    ;; The answer is held back while the title changes: it says the first,
+    ;; and comes after the event that overtook it.
+    (portal-fake-rex-command server :hold "com.superlogical.terminal.title")
+    (let* ((connection (portal-rex-tests--connect server))
+           (buffer (portal-rex-block-buffer connection "block:fake-1"))
+           changed
+           (portal-terminal--changed-functions
+            (list (lambda (state) (when (plist-member state :title) (push state changed))))))
+      (portal-fake-rex-request server "com.superlogical.terminal.title")
+      (portal-rex-tests--titles server "block:fake-1" "second")
+      (portal-rex-tests--settle connection)
+      (should (equal (portal-rex-tests--title buffer) "second"))
+      (portal-fake-rex-command server :release "com.superlogical.terminal.title")
+      (portal-rex-tests--settle connection)
+      (should (equal (portal-rex-tests--title buffer) "second"))
+      ;; Cleared, there is none; what lists terminals hears of each change once.
+      (portal-rex-tests--titles server "block:fake-1" "second")
+      (portal-rex-tests--titles server "block:fake-1" "")
+      (portal-rex-tests--settle connection)
+      (should-not (portal-rex-tests--title buffer))
+      (should (equal (nreverse changed) '((:title "second") (:title nil))))
+      ;; Shown, then hidden again: the terminal describes the same title,
+      ;; and closing the view keeps what Emacs follows.
+      (portal-rex-tests--titles server "block:fake-1" "third")
+      (portal-rex-tests--settle connection)
+      (with-current-buffer buffer
+        (setq portal-view--target "terminal:99")
+        (let ((state (list :title "" :program "" :exited nil :rex (list :state "attaching"))))
+          (cl-letf (((symbol-function 'portal--inspect) (lambda (_target) state)))
+            (unwind-protect
+                (progn
+                  ;; Before it has asked, the terminal knows no title.
+                  (portal-terminal--changed "terminal:99")
+                  (should (equal (portal-rex-tests--title buffer) "third"))
+                  (setq state (plist-put state :title "third"))
+                  (portal-terminal--changed "terminal:99")
+                  (should (equal (portal-rex-tests--title buffer) "third")))
+              (setq portal-view--target nil))))
+        (portal-rex--view-closed))
+      (should (equal (portal-rex-tests--title buffer) "third"))
+      (portal-rex-tests--titles server "block:fake-1" "fourth")
+      (portal-rex-tests--settle connection)
+      (should (equal (portal-rex-tests--title buffer) "fourth")))))
 
 ;;; Where a block is, before a window shows it
 
@@ -1333,7 +1434,8 @@ BUFFER is a buffer or its name."
                        (append '("session.attach_all" "session.list_blocks")
                                (make-list 5 "com.superlogical.terminal.program_status")
                                (make-list 5 "com.superlogical.terminal.process")
-                               (make-list 5 "com.superlogical.terminal.pwd"))))))))
+                               (make-list 5 "com.superlogical.terminal.pwd")
+                               (make-list 5 "com.superlogical.terminal.title"))))))))
 
 (ert-deftest portal-rex-a-blocks-directory-follows-its-events ()
   (portal-rex-tests--with-directories (first second third)
@@ -1441,7 +1543,8 @@ BUFFER is a buffer or its name."
         (should (get-buffer "*rex: work/later*"))
         (should (equal (portal-rex-tests--asked server connection 'programs)
                        '("session.list_blocks" "com.superlogical.terminal.program_status"
-                         "com.superlogical.terminal.process")))))))
+                         "com.superlogical.terminal.process"
+                         "com.superlogical.terminal.title")))))))
 
 (ert-deftest portal-rex-buffers-follow-blocks ()
   (portal-rex-tests--with (server)
@@ -1692,7 +1795,8 @@ BUFFER is a buffer or its name."
                         (lambda (method)
                           (member method '("com.superlogical.terminal.program_status"
                                            "com.superlogical.terminal.process"
-                                           "com.superlogical.terminal.pwd")))
+                                           "com.superlogical.terminal.pwd"
+                                           "com.superlogical.terminal.title")))
                         (mapcar (lambda (report)
                                   (plist-get (plist-get report :request) :method))
                                 (cl-remove-if-not
