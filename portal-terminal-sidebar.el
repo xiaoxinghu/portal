@@ -512,7 +512,9 @@ It is called with the terminal's buffer, and returns a plist of the
 row's parts, each a string, its faces kept, or nil: `:icon', in a column
 at the left as wide as the widest icon; `:label'; `:note', at the right,
 left out on a row too narrow for it; `:mark', at the right end, never
-left out; and `:detail', a second line, under the label.  The row is
+left out; `:detail', a second line, under the label; and
+`:detail-note', at the right of the second line, under the mark, left
+out first on a line too narrow for it.  The row is
 drawn afresh when Portal sees a change, as when a terminal's status or
 program changes, and when the function gives other parts for a terminal
 that has changed; one that shows what changes alone, as the time does,
@@ -523,7 +525,7 @@ change one part."
   :type 'function
   :group 'portal-terminal)
 
-(defconst portal-terminal-sidebar--parts '(:icon :label :note :mark :detail)
+(defconst portal-terminal-sidebar--parts '(:icon :label :note :mark :detail :detail-note)
   "The parts of a row.")
 
 (defun portal-terminal-sidebar-default-row (buffer)
@@ -587,13 +589,15 @@ it is WIDTH columns wide.  PATH is that of the group it is in."
   (let* ((icon (truncate-string-to-width (or (plist-get row :icon) "") icon-width))
          (prefix (concat indent icon (make-string (- icon-width (string-width icon)) ?\s) "  "))
          (detail (plist-get row :detail))
+         (detail-note (plist-get row :detail-note))
          (lines (list (portal-terminal-sidebar--line
                        prefix (or (plist-get row :label) "") nil
                        (plist-get row :note) width (plist-get row :mark)))))
-    (when detail
+    (when (or detail detail-note)
       (setq lines (append lines (list (portal-terminal-sidebar--line
                                        (make-string (string-width prefix) ?\s)
-                                       (string-replace "\n" " " detail) nil nil width)))))
+                                       (string-replace "\n" " " (or detail "")) nil
+                                       detail-note width)))))
     (portal-terminal-sidebar--insert
      lines t
      'portal-terminal-sidebar-item buffer

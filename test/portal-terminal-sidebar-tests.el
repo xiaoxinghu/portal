@@ -1221,6 +1221,45 @@ An example is the Emacs Lisp block after a line \"<!-- example: NAME -->\"."
           (when (eq (timer--function timer) #'portal-terminal-sidebar-refresh)
             (cancel-timer timer)))))))
 
+(ert-deftest portal-terminal-sidebar-puts-a-note-at-the-right-of-the-second-line ()
+  (portal-sidebar-test--environment
+    (let ((portal-terminal-sidebar-row-function portal-terminal-sidebar-row-function)
+          (file (current-buffer))
+          (asking (portal-sidebar-test--open "one/app" "asking"))
+          (working (portal-sidebar-test--open "one/app" "working"))
+          (shell (portal-sidebar-test--open "one/app" "shell")))
+      (portal-sidebar-test--status asking 'blocked :app "claude-code" :kind "permission")
+      (portal-sidebar-test--status working 'working :app "claude-code")
+      (cl-letf (((symbol-function 'portal-rex-session-label)
+                 (lambda (&optional buffer) (and (not (eq buffer shell)) "portal"))))
+        (switch-to-buffer file)
+        (eval (portal-sidebar-test--example "sidebar-row-session-line") t)
+        (portal-terminal-sidebar)
+        ;; The session under each block's label; what a waiting program
+        ;; waits for at the right of that line, under the mark; a working
+        ;; one, and a terminal with neither, keep one line or a bare one.
+        (should (equal (portal-sidebar-test--rows)
+                       '("C asking claude-code ●" "portal permission"
+                         "C working claude-code ⋯" "portal" "shell")))
+        (let ((lines (portal-sidebar-test--lines)))
+          (should (= (string-width (nth 0 lines)) (string-width (nth 1 lines))))
+          (should (string-prefix-p "    portal" (nth 1 lines))))
+        (with-current-buffer portal-terminal-sidebar--name
+          (goto-char (point-min))
+          (search-forward "permission")
+          (should (eq (get-text-property (match-beginning 0) 'face)
+                      (portal-terminal--status-face
+                       (buffer-local-value 'portal-terminal--status asking))))
+          (search-backward "portal")
+          (should (eq (get-text-property (point) 'face) 'shadow))
+          ;; Both lines are the one terminal's.
+          (should (eq (get-text-property (point) 'portal-terminal-sidebar-item) asking)))
+        ;; Too narrow for both, the note goes and the session stays.
+        (should (equal (portal-terminal-sidebar--line "    " "portal" nil "permission" 16)
+                       "    portal      "))
+        (should (equal (portal-terminal-sidebar--line "    " "portal" nil "permission" 22)
+                       "    portal  permission"))))))
+
 (ert-deftest portal-terminal-sidebar-mode-line-counts-statuses-and-total ()
   (portal-sidebar-test--environment
     (let ((blocked (portal-sidebar-test--open "one/app" "asking"))

@@ -518,9 +518,33 @@ each session's key `(session . ID)` and each server's `(server . SOCKET)`.
 returns a plist of its row's parts, each a string, its faces kept, or nil:
 `:icon`, in a column as wide as the widest; `:label`; `:note`, at the
 right, left out on a row too narrow for it; `:mark`, at the right end and
-never left out; and `:detail`, a second line. The default,
+never left out; `:detail`, a second line, under the label; and
+`:detail-note`, at the right of the second line, under the mark, left out
+first when the line is too narrow. The default,
 `portal-terminal-sidebar-default-row`, is the row described above: call it
-and change one part.
+and change one part. This one puts a block's session under its label,
+muted, and what its program waits for at the right of that line, in the
+status's colour:
+
+<!-- example: sidebar-row-session-line -->
+```elisp
+(setq portal-terminal-sidebar-row-function
+      (lambda (buffer)
+        (let* ((row (portal-terminal-sidebar-default-row buffer))
+               (session (portal-rex-session-label buffer))
+               (status (plist-get (portal-terminal-metadata buffer) :status))
+               (word (pcase (and (plist-get status :waiting) (plist-get status :state))
+                       ('nil nil)
+                       ('blocked (or (plist-get status :kind) "blocked"))
+                       ('error "failed")
+                       (state (symbol-name state)))))
+          ;; Parts put first win: `plist-get' finds the first.
+          (append (list :detail (and session (propertize session 'face 'shadow))
+                        :detail-note (and word (propertize word 'face
+                                                           (get-text-property
+                                                            0 'face (plist-get row :mark)))))
+                  row))))
+```
 
 `portal-terminal-sidebar-buffers` is the terminals of the entries, in
 order, folded or not, and `portal-terminal-next`, `-previous` and
