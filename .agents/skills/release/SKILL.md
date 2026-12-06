@@ -22,11 +22,12 @@ branch on GitHub, for `main` as of an earlier commit or a fix branch made from `
    downloads. It prints the version and the run.
 3. **Checks.** `gh run watch RUN -R xiaoxinghu/portal --exit-status`, about 15 minutes. Red:
    report the failed steps and the run's URL, leave the branch for reading, and stop.
-4. **Notes.** `release.sh notes X.Y.Z >NOTES` drafts them from the run's logs. Replace a
-   bare "Merge pull request #N" by that pull request's title, and under "Checks outside CI"
-   say passed only for what the owner says passed at this commit. Leave the evidence as
-   printed.
-5. **Approval.** Show the owner the notes, and each skipped test against the
+4. **Notes.** Follow the [release commands](../../../docs/releasing.md#making-a-release)
+   to save the full review report and extract the public notes. Edit the public notes for
+   readers; replace a bare "Merge pull request #N" with its title. Keep “Evidence” and
+   “Checks outside CI” in the review report only. Record an outside-CI pass there only
+   when the owner confirms it at this commit.
+5. **Approval.** Show the owner the public notes. Separately, review each skipped test against the
    [evidence rules](../../../docs/releasing.md#evidence). Without a yes the release ends:
    `gh api -X DELETE repos/xiaoxinghu/portal/git/refs/heads/release/vX.Y.Z`.
 6. **Publish.** `release.sh publish X.Y.Z NOTES` pushes the tag, fills a draft release

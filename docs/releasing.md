@@ -23,7 +23,7 @@ clone from GitHub:
 
 ```sh
 sh .agents/skills/release/release.sh candidate [LEVEL|X.Y.Z] [BASE]
-sh .agents/skills/release/release.sh notes X.Y.Z >NOTES
+sh .agents/skills/release/release.sh notes X.Y.Z >REVIEW && awk '/^## Evidence$/ {exit} {print}' REVIEW >NOTES
 sh .agents/skills/release/release.sh publish X.Y.Z NOTES
 ```
 
@@ -35,9 +35,10 @@ sh .agents/skills/release/release.sh publish X.Y.Z NOTES
   refuses a version that is not above the current one, a base that `stable`
   could not fast-forward to or that has nothing new, and a previous release
   left unfinished.
-- `notes` drafts the notes from the logs of that branch's green run: what is
-  new, what upgrading costs, the [runtime](#the-runtime-archive) it attaches,
-  and the [evidence](#evidence).
+- `notes` generates the full review report from the green run. The public
+  release notes (`NOTES`) contain only what is new, what upgrading costs,
+  and [downloads](#the-runtime-archive). Keep “Evidence” and “Checks outside
+  CI” in `REVIEW` for approval; pass only `NOTES` to `publish`.
 - `publish` attaches the logs and the run's tested runtimes to an immutable
   release, then moves `stable` and `main`, and deletes the branch; see
   [publishing](#publishing).
@@ -53,7 +54,7 @@ checks: a push to `main` runs only the essential set.
 
 The person releasing still:
 
-- **reads the skipped tests** in the notes against the rules below;
+- **reads the skipped tests** in the review report against the rules below;
 - runs **the checks outside CI**, in the [VM](testing.md#graphical-checks-in-a-vm)
   or on a Mac, at the commit to release, or leaves them recorded as not run:
   - the [standalone AppKit checks](testing.md#standalone-appkit-checks);
@@ -62,7 +63,7 @@ The person releasing still:
     skip on GitHub's runners;
 - runs **native acceptance** for each [platform row](platforms.md#acceptance-checks)
   the release claims beyond the runner's, macOS 27.0.1 with the pinned
-  emacs-plus cask, and adds that evidence to the release's notes.
+  emacs-plus cask, and records that evidence in the review report.
 
 ## A fix between releases
 
@@ -111,10 +112,10 @@ the run restored no cached downloads and `PORTAL_TEST_EXPENSIVE=1` when it ran
 the full set, `build.log`, CTest's own log
 `ctest.log`, `python.log`, and each graphical suite's `test.log` in a
 directory of its own. Every suite prints its counts and the reasons for its
-skips there, and the notes quote them. Each Linux job keeps its own,
+skips there, and the review report quotes them. Each Linux job keeps its own,
 `logs-TARGET`, with its `environment.log`, `ctest.log` and `python.log`, and
 the same rules hold for it. A job run again keeps one more of each, and the
-notes read the newest, the attempt that passed. The release attaches every
+report uses the newest, the attempt that passed. The release attaches every
 job's logs in `logs.zip`.
 
 ## The runtime archive
@@ -220,7 +221,7 @@ A release attaches all three archives and their manifests, `targets` in
 Linux manifest. Their [download on desktops](platforms.md#the-downloaded-runtime)
 was accepted on 2026-11-25. The release's evidence is every job's: each
 Linux job's `logs-TARGET` must be uncached and full too, each manifest the
-copy its own job logged, and the notes count each job's suites.
+copy its own job logged, and the review report counts each job's suites.
 
 ## Publishing
 
