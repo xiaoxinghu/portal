@@ -721,15 +721,15 @@ static void block_event(uint64_t id, int seq, const char *block, const char *nam
     portal_fake_socket_deliver(id, event);
 }
 
-/* The event at SEQ on ID: BLOCK has closed. */
-static void block_closed(uint64_t id, int seq)
+/* The event at SEQ on ID: BLOCK has closed in SESSION_ID. */
+static void block_closed(uint64_t id, int seq, const char *session_id)
 {
     char event[512];
     snprintf(event, sizeof event,
              "{\"type\":\"event\",\"seq\":%d,\"payload\":{\"type\":\"session_event\","
-             "\"payload\":{\"session_id\":\"" SESSION "\",\"event\":{\"type\":\"block_closed\","
+             "\"payload\":{\"session_id\":\"%s\",\"event\":{\"type\":\"block_closed\","
              "\"payload\":{\"block_id\":\"" BLOCK "\"}}}}}",
-             seq);
+             seq, session_id);
     portal_fake_socket_deliver(id, event);
 }
 
@@ -827,6 +827,10 @@ static void test_details(void)
     CHECK(strstr(details(target), "\"title\":\"vim: notes\"") != NULL);
     /* A program that exits, in a block that stays: said once the block
        has had its moment to close, with no program. */
+    /* A late close from the session a window left is not this show's end. */
+    block_closed(id, 11, "session:former");
+    received(id);
+    sent();
     block_event(id, 12, BLOCK, "child_exited", "{\"exit_code\":0}");
     CHECK(is_text(sent(), lisp));
     received(id);
@@ -855,7 +859,7 @@ static void test_details(void)
     CHECK(is_text(sent(), terminal));
     CHECK(is_text(details(target), "\"title\":\"\",\"pwd\":\"/\",\"program\":\"sh\",\"exited\":false"));
     block_event(id, 14, BLOCK, "child_exited", "{\"exit_code\":3,\"error\":\"exit status 3\"}");
-    block_closed(id, 15);
+    block_closed(id, 15, SESSION);
     portal_fake_socket_end(id, "The connection to the server was lost");
     CHECK(is_text(sent(), lisp));
     portal_fake_fire_timers();
@@ -1387,7 +1391,7 @@ static void test_held_end(void)
     CHECK(is_text(sent(), ""));
     CHECK(is_text(rex_state(target), live));
     received(id);
-    block_closed(id, 21);
+    block_closed(id, 21, SESSION);
     CHECK(is_text(sent(), lisp));
     received(id);
     /* Its moment over, it says nothing, and is described as before. */

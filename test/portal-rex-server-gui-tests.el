@@ -244,6 +244,42 @@ Its one block runs cat, without a login shell."
     (should (apply #'portal-test-native-key key))
     (accept-process-output nil 0.03)))
 
+(ert-deftest portal-rex-server-gui-moves-a-running-block ()
+  :tags '(:gui)
+  (portal-real-rex-with (server)
+    (skip-unless (string-search "session.transfer_window" (portal-real-rex-cli server "api" "list")))
+    (let* ((portal-rex-executable (portal-real-rex-program))
+           (source (portal-rex-server-gui-tests--new-session server "source"))
+           (connection (portal-rex-connect (portal-real-rex-socket server)))
+           (destination (portal-rex-session-create connection "destination"))
+           (buffer (car (portal-rex-buffers connection source)))
+           (block (buffer-local-value 'portal-rex-block-id buffer)))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer buffer)
+            (redisplay t)
+            (portal-real-rex-cli server "send" "-s" source "-b" block "before-move")
+            (portal-rex-server-gui-tests--wait
+             (lambda () (string-search "before-move" (portal--terminal-text portal-view--target))))
+            (portal-rex-move-block destination)
+            (should (eq buffer (window-buffer)))
+            (should (eq buffer (portal-rex-block-buffer connection block)))
+            (should (equal portal-rex-session-id destination))
+            (should (equal (buffer-name) "*rex: destination/shell*"))
+            (should-not (portal-rex-buffers connection source))
+            (portal-rex-server-gui-tests--wait
+             (lambda () (equal (plist-get (plist-get (portal--inspect portal-view--target) :rex) :state)
+                               "live")))
+            (portal--terminal-paste portal-view--target "-after-move")
+            (portal-rex-server-gui-tests--wait
+             (lambda () (string-search "before-move-after-move" (portal--terminal-text portal-view--target))))
+            ;; A second pane on the server must not come along unasked.
+            (portal-real-rex-cli server "split" "-s" destination "-b" block)
+            (should-error (portal-rex-move-block source) :type 'user-error)
+            (should (= 2 (length (plist-get (portal-rex-call connection "session.list_blocks"
+                                                             (list :session_id destination)) :blocks)))))
+        (portal-rex-disconnect connection)))))
+
 (ert-deftest portal-rex-server-gui-shows-a-block-and-types-in-it ()
   :tags '(:gui)
   ;; What only a real server shows: its first paint of a block that ran

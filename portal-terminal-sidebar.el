@@ -1239,6 +1239,13 @@ on its server.  Custom groups and server titles cannot be renamed."
         (portal-rex-session-rename connection id label))))
   (portal-terminal-sidebar--refresh))
 
+(defun portal-terminal-sidebar-move-block ()
+  "Move the Rex block at point to another session, staying in the sidebar."
+  (interactive nil portal-terminal-sidebar-mode)
+  (with-current-buffer (portal-terminal-sidebar--terminal)
+    (call-interactively #'portal-rex-move-block))
+  (portal-terminal-sidebar--refresh))
+
 (defun portal-terminal-sidebar--directory ()
   "Return the directory of the terminal at point, or say why it is unknown."
   (or (plist-get (portal-terminal-metadata (portal-terminal-sidebar--terminal)) :directory)
@@ -1398,6 +1405,7 @@ loaded; customize those with `evil-define-key' after both have loaded."
   "C-o" #'portal-terminal-sidebar-display
   "c" #'portal-terminal-sidebar-new
   "r" #'portal-terminal-sidebar-rename
+  "m" #'portal-terminal-sidebar-move-block
   "d" #'portal-terminal-sidebar-dired
   "W" #'portal-terminal-sidebar-copy-directory
   "v" #'portal-terminal-sidebar-toggle-preview
@@ -1430,6 +1438,7 @@ Does nothing when `portal-terminal-sidebar-evil-keys' is nil."
       (kbd "C-o") #'portal-terminal-sidebar-display
       "c" #'portal-terminal-sidebar-new
       "r" #'portal-terminal-sidebar-rename
+      "m" #'portal-terminal-sidebar-move-block
       "d" #'portal-terminal-sidebar-dired
       "W" #'portal-terminal-sidebar-copy-directory
       "v" #'portal-terminal-sidebar-toggle-preview

@@ -57,6 +57,12 @@ Linux in $XDG_RUNTIME_DIR/rex, where systemd's rex.socket listens and
 starts the server at the first connection."
   :type 'file)
 
+(defcustom portal-rex-executable "rex"
+  "Rex CLI for moving a block between sessions.
+An executable on `exec-path', or an absolute file name.  Other commands
+use Portal's connection and need no CLI."
+  :type 'string)
+
 (defcustom portal-rex-timeout 5
   "How many seconds to wait for a Rex server's answer.
 `portal-rex-connect' waits this long for the server to take the
@@ -590,8 +596,7 @@ A block's ID never changes and is never reused.")
 
 (defvar-local portal-rex-session-id nil
   "The ID of the session of this buffer's block, or nil.
-A block stays in one session for its whole life.  `portal-rex-session-label'
-returns what the session is called now.")
+`portal-rex-session-label' returns what the session is called now.")
 
 (defvar-local portal-rex-block-directory nil
   "The directory of this buffer's block on its Rex server's machine, or nil.
@@ -938,7 +943,12 @@ An event of a session that the connection does not know is left alone:
               (portal-rex--details-event connection changed (plist-get event :seq)))
              ("block_closed"
               (when-let* ((block-id (plist-get changed :block_id)))
-                (portal-rex--kill-buffer connection block-id)
+                ;; Transferring a window emits a close in its old session.
+                ;; Don't kill the buffer that now belongs to the new one.
+                (let ((buffer (portal-rex-block-buffer connection block-id)))
+                  (when (or (null buffer)
+                            (equal session-id (buffer-local-value 'portal-rex-session-id buffer)))
+                    (portal-rex--kill-buffer connection block-id)))
                 (when-let* ((asked (assoc session-id
                                           (portal-rex-connection-lists connection))))
                   (push block-id (cddr asked))))))))))))
@@ -2761,12 +2771,13 @@ until every name is one session's alone."
         (setcdr (cdr choice) (list t))))
     (mapcar (lambda (choice) (cons (car choice) (cadr choice))) choices)))
 
-(defun portal-rex--read-session (connection prompt)
+(defun portal-rex--read-session (connection prompt &optional except)
   "Read one of CONNECTION's sessions with PROMPT, and return its ID.
-The current buffer's session is the default."
-  (let* ((choices (or (portal-rex--session-choices connection)
-                      (user-error "The Rex server at %s has no sessions"
-                                  (portal-rex--named connection))))
+Omit EXCEPT.  The current buffer's session, if offered, is the default."
+  (let* ((choices (or (cl-remove except (portal-rex--session-choices connection)
+                                 :key #'cdr :test #'equal)
+                      (user-error "The Rex server at %s has no %ssessions"
+                                  (portal-rex--named connection) (if except "other " ""))))
          (default (and (eq portal-rex-block-connection connection)
                        (car (rassoc portal-rex-session-id choices))))
          (name (completing-read (format-prompt prompt default) choices nil t nil nil default)))
@@ -2996,6 +3007,61 @@ in one."
    ((not (portal-rex-live-p portal-rex-block-connection))
     (user-error "The Rex server of this block is not connected"))
    (t portal-rex-block-connection)))
+
+(defun portal-rex--transfer-window (connection source window destination)
+  "Transfer WINDOW from SOURCE to DESTINATION on CONNECTION's server.
+Use the CLI: transfer_window needs revision 22, but the persistent event
+and stream connection speaks revision 12.  Name the exact socket and IDs."
+  (let ((default-directory (file-name-directory (portal-rex-connection-socket connection)))
+        (program (or (executable-find portal-rex-executable)
+                     (user-error "Moving a block requires the Rex CLI; set portal-rex-executable"))))
+    (with-temp-buffer
+      (let ((status (call-process program nil '(t t) nil
+                                  "-S" (concat "unix://" (portal-rex-connection-socket connection))
+                                  "--autostart=false" "api" "call" "session.transfer_window"
+                                  (json-serialize (list :session_id source :window_id window
+                                                        :to_session_id destination)))))
+        (unless (eql status 0)
+          (user-error "Cannot move Rex block: %s" (string-trim (buffer-string))))))))
+
+;;;###autoload
+(defun portal-rex-move-block (destination)
+  "Move this buffer's Rex block to session DESTINATION on the same server.
+Interactively, choose another existing session.  Rex transfers a window,
+not a split: the block must have its own Rex window.  Its program keeps
+running, and the same buffer shows it in the new session."
+  (interactive (list (portal-rex--read-session (portal-rex--this-block) "Move block to Rex session"
+                                              portal-rex-session-id)))
+  (let* ((connection (portal-rex--this-block))
+         (source portal-rex-session-id)
+         (block portal-rex-block-id)
+         (buffer (current-buffer)))
+    (when (equal destination source) (user-error "Block is already in that session"))
+    (unless (portal-rex--session connection destination) (user-error "Unknown destination session"))
+    (let* ((blocks (plist-get (portal-rex--ask connection "Cannot locate the block" "session.list_blocks"
+                                               (list :session_id source)) :blocks))
+           (window-of (lambda (entry) (plist-get entry :window_id)))
+           (entry (seq-find (lambda (entry) (equal block (plist-get entry :block_id))) blocks))
+           (window (funcall window-of entry)))
+      (unless (stringp window) (user-error "Block has no Rex window to move"))
+      (unless (= 1 (cl-count window blocks :key window-of :test #'equal))
+        (user-error "Block shares its Rex window; moving it would move other blocks"))
+      (unless (buffer-live-p buffer) (user-error "Block closed before it could move"))
+      (portal-rex--transfer-window connection source window destination)
+      (unless (buffer-live-p buffer) (user-error "Moved the block, but its original buffer closed"))
+      ;; Its old stream ends at the transfer.  Keep the buffer (including
+      ;; its project and its windows), but attach its view through DESTINATION.
+      (let ((pane (or portal-view--window (get-buffer-window (current-buffer) t)))
+            (had-view portal-view--target))
+        (setq portal-rex-session-id destination)
+        (portal-view-close)
+        (setq portal-rex--show-failure nil
+              portal-rex--failed-shows (delq (current-buffer) portal-rex--failed-shows))
+        (portal-rex--rename-buffer (current-buffer))
+        (portal-rex--blocks-listed connection destination)
+        (when (and (buffer-live-p buffer) (display-graphic-p) (or had-view (window-live-p pane))
+                   (not (buffer-local-value 'portal-view--target buffer)))
+          (portal-rex--show buffer (if (window-live-p pane) pane (selected-window))))))))
 
 (defun portal-rex--renamer (&optional label)
   "Call this buffer's block LABEL on its server, for `portal-terminal-rename'.

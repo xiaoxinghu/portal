@@ -2184,12 +2184,13 @@ static void block_event(struct connection *connection, portal_text message)
     bool showing = false;
     for (size_t i = 0; !showing && i < shows.count; i++)
         showing = shows.items[i]->connection == connection->id;
-    portal_string whole = view(message), type, payload, fields, event, kind, block;
+    portal_string whole = view(message), type, payload, fields, session, event, kind, block;
     portal_text id = {0};
     if (!showing || !portal_json_member(whole, "type", &type) || !portal_json_is(type, "event")
         || !portal_json_member(whole, "payload", &payload)
         || !portal_json_member(payload, "type", &type) || !portal_json_is(type, "session_event")
         || !portal_json_member(payload, "payload", &fields)
+        || !portal_json_member(fields, "session_id", &session)
         || !portal_json_member(fields, "event", &event)
         || !portal_json_member(event, "type", &kind)
         || !portal_json_member(event, "payload", &fields)
@@ -2197,7 +2198,9 @@ static void block_event(struct connection *connection, portal_text message)
         return;
     for (size_t i = 0; i < shows.count; i++) {
         struct shown *shown = shows.items[i];
-        if (shown->connection != connection->id || !same(shown->block, view(id)))
+        /* A transfer closes the same block ID in its former session. */
+        if (shown->connection != connection->id || !same(shown->block, view(id))
+            || !portal_json_is(session, shown->session.data))
             continue;
         if (portal_json_is(kind, "block_event")) {
             terminal_event(shown, fields, seq_of(whole));

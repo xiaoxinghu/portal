@@ -43,7 +43,8 @@ PORTAL_TEST_REX=$rex PORTAL_TEST_REX_DIRECTORY=$servers PORTAL_REX_SERVER_SELECT
     --eval '(portal-gui-ert-start
              (list (quote and) "^portal-rex-server-gui-"
                    (let ((focus (getenv "PORTAL_REX_SERVER_SELECTOR")))
-                     (if (equal focus "") t focus))))' || status=$?
+                     (if (equal focus "") t focus)))
+             (quote (portal-rex-server-gui-moves-a-running-block)))' || status=$?
 left=$(pgrep -f "$servers/" || :)
 if [ -n "$left" ]; then
     echo "Rex servers left running, now killed:" >&2

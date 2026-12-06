@@ -366,6 +366,7 @@ in Evil. `D` ends a terminal immediately, subject to
 | Collapse / expand every group | Named commands below | `zM` / `zR` |
 | Create terminal in context | `c` | `c` |
 | Rename terminal or Rex session heading | `r` | `r` |
+| [Move a Rex block to another session](rex.md#sessions-and-new-terminals) | `m` | `m` |
 | End terminal, staying in the sidebar | `D` | `D` |
 | Open terminal's directory in Dired | `d` | `d` |
 | Copy terminal's directory to the kill ring | `W` | `W` |

@@ -119,7 +119,7 @@ mode clears:
 | --- | --- |
 | `portal-rex-block-connection` | The connection to the block's server. It is nil in every other buffer. |
 | `portal-rex-block-id` | The block's ID, such as `"block:01a1…"`, which never changes and is never reused. |
-| `portal-rex-session-id` | The ID of the block's session. A block stays in one session for its whole life. |
+| `portal-rex-session-id` | The ID of the session that currently holds the block. |
 | `portal-rex-block-directory` | The block's directory on its server's machine, as [its details](#a-blocks-details) give it, or nil until the server has said where the block is, shown or not. |
 
 A session is an attribute of a buffer, as a directory is: it has no buffer of
@@ -327,6 +327,21 @@ takes the name `*rex: SESSION/LABEL*`. A name given with `rename-buffer`
 instead lasts only until a label next changes. An empty label gives a block
 a default made from its ID, and a session back the label the server chose
 when it made it.
+
+`M-x portal-rex-move-block` in a block's buffer, or `m` on its sidebar row,
+asks which other session on the same server should hold it. The program,
+scrollback and Emacs buffer stay; a displayed terminal reconnects through
+the new session. Rex transfers **windows**, so the command checks that the
+block has a window of its own (the default for terminals Portal starts).
+It refuses a detached block or a shared window rather than transferring
+its neighbours. Rex checks and transfers in separate calls, so don't split
+that window from another client during the move. A running program keeps
+the `REX_SESSION` it started with.
+
+This command alone needs the `rex` CLI on Emacs's `exec-path` (or set
+`portal-rex-executable` to its full path) and a CLI and server supporting
+`session.transfer_window` (API revision 22 or later). It calls through the
+CLI because Portal's persistent connection speaks revision 12.
 
 From Lisp, the commands take the connection, nil for the only one, and the
 session's ID, and return what they made:
