@@ -2508,6 +2508,32 @@ It and those before it are taken: a later call finds only newer ones."
             (should (= (length (portal-rex-buffers)) 2)))
         (delete-directory directory t)))))
 
+(ert-deftest portal-rex-transfer-finds-the-mac-app-without-a-shell-path ()
+  (skip-unless (eq system-type 'darwin))
+  (let* ((home (make-temp-file "portal-rex-home" t))
+         (process-environment (copy-sequence process-environment))
+         (exec-path nil)
+         (portal-rex-executable "rex")
+         (connection (portal-rex--make-connection :socket (expand-file-name "s" home)))
+         (cli (expand-file-name (concat "Library/Application Support/com.superlogical.rex/"
+                                        "RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex")
+                                home)))
+    (unwind-protect
+        (progn
+          (setenv "HOME" home)
+          (make-directory (file-name-directory cli) t)
+          (write-region "#!/bin/sh\nprintf '%s' \"$6\" > invoked\n" nil cli nil 'silent)
+          (set-file-modes cli #o700)
+          (portal-rex--transfer-window connection "a" "w" "b")
+          (should (equal (with-temp-buffer
+                           (insert-file-contents (expand-file-name "invoked" home))
+                           (buffer-string))
+                         "session.transfer_window"))
+          ;; An explicit override is authoritative, even when it is broken.
+          (let ((portal-rex-executable "missing-custom-rex"))
+            (should-error (portal-rex--transfer-window connection "a" "w" "b") :type 'user-error)))
+      (delete-directory home t))))
+
 (ert-deftest portal-rex-move-block-refusals-keep-the-buffer ()
   (portal-rex-tests--with (server)
     (portal-fake-rex-command server :sessions [(:session_id "session:a" :label "work")

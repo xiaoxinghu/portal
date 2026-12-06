@@ -338,10 +338,12 @@ its neighbours. Rex checks and transfers in separate calls, so don't split
 that window from another client during the move. A running program keeps
 the `REX_SESSION` it started with.
 
-This command alone needs the `rex` CLI on Emacs's `exec-path` (or set
-`portal-rex-executable` to its full path) and a CLI and server supporting
-`session.transfer_window` (API revision 22 or later). It calls through the
-CLI because Portal's persistent connection speaks revision 12.
+This command alone needs a CLI and server supporting
+`session.transfer_window` (API revision 22 or later). Portal looks for `rex`
+on Emacs's `exec-path`, then on macOS in the server bundle installed by
+Rex or in `/Applications/Rex Server.app`. For another installation, set
+`portal-rex-executable` to its full path. Portal uses the CLI for the move
+because its persistent connection speaks revision 12.
 
 From Lisp, the commands take the connection, nil for the only one, and the
 session's ID, and return what they made:

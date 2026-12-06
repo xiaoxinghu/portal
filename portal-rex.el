@@ -59,8 +59,9 @@ starts the server at the first connection."
 
 (defcustom portal-rex-executable "rex"
   "Rex CLI for moving a block between sessions.
-An executable on `exec-path', or an absolute file name.  Other commands
-use Portal's connection and need no CLI."
+An executable on `exec-path', or an absolute file name.  With the default
+name, Portal also looks in Rex's installed server bundle on macOS.
+Other commands use Portal's connection and need no CLI."
   :type 'string)
 
 (defcustom portal-rex-timeout 5
@@ -3008,13 +3009,23 @@ in one."
     (user-error "The Rex server of this block is not connected"))
    (t portal-rex-block-connection)))
 
+(defun portal-rex--cli ()
+  "Find the configured Rex CLI, or explain how to set it."
+  (or (executable-find portal-rex-executable)
+      (and (eq system-type 'darwin) (equal portal-rex-executable "rex")
+           ;; GUI Emacs need not inherit the path set up by a login shell.
+           (seq-some (lambda (path) (executable-find (expand-file-name path)))
+                     '("~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+                       "/Applications/Rex Server.app/Contents/MacOS/rex")))
+      (user-error "Cannot find Rex CLI %s; set portal-rex-executable to its full path"
+                  portal-rex-executable)))
+
 (defun portal-rex--transfer-window (connection source window destination)
   "Transfer WINDOW from SOURCE to DESTINATION on CONNECTION's server.
 Use the CLI: transfer_window needs revision 22, but the persistent event
 and stream connection speaks revision 12.  Name the exact socket and IDs."
   (let ((default-directory (file-name-directory (portal-rex-connection-socket connection)))
-        (program (or (executable-find portal-rex-executable)
-                     (user-error "Moving a block requires the Rex CLI; set portal-rex-executable"))))
+        (program (portal-rex--cli)))
     (with-temp-buffer
       (let ((status (call-process program nil '(t t) nil
                                   "-S" (concat "unix://" (portal-rex-connection-socket connection))
