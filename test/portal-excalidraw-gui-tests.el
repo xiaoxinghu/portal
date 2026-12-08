@@ -163,6 +163,29 @@ The file holds ELEMENTS and FILES; without ELEMENTS, it is a new drawing.
       (should-not (string-match-p "Portal local drawing" (buffer-string)))
       (should-not (buffer-modified-p)))))
 
+(ert-deftest portal-excalidraw-gui-editor-keeps-image-colours ()
+  :tags '(:gui)
+  (portal-excalidraw-gui--drawing
+      (list portal-excalidraw-gui--picture)
+      '(:pixel (:id "pixel" :mimeType "image/png" :created 1
+                :dataURL "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12MwSGgAAAHUARF9gyKIAAAAAElFTkSuQmCC"))
+    ;; The drawing opens centred on its one image, a solid blue #306080.
+    ;; getImageData reads before CSS: only the dark canvas needs the
+    ;; image's RGB counter-filtered to survive the canvas filter.
+    (let ((appearance portal-web-appearance) sample)
+      (unwind-protect
+          (dolist (case '((light . [48 96 128]) (dark . [117 177 217]) (light . [48 96 128])))
+            (setq portal-web-appearance (car case))
+            (portal-excalidraw-gui--until
+             (lambda ()
+               (setq sample (portal-excalidraw-gui--js
+                             "const c = document.querySelector('canvas.static');
+                              const pixel = c.getContext('2d').getImageData(c.width/2, c.height/2, 1, 1);
+                              return Array.from(pixel.data.slice(0, 3));"))
+               (equal sample (cdr case))))
+            (should (equal sample (cdr case))))
+        (setq portal-web-appearance appearance)))))
+
 (ert-deftest portal-excalidraw-gui-image-roundtrip-and-document-isolation ()
   :tags '(:gui)
   (portal-excalidraw-gui--drawing

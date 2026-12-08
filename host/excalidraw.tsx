@@ -368,6 +368,65 @@ function currentScene(editor: ExcalidrawImperativeAPI): Scene {
  * the opposite of the slide's own, so that a photo keeps its colours. */
 const IMAGE_INVERT_FILTER = "invert(100%) hue-rotate(180deg) saturate(1.25)";
 
+/** WebKit has no 2D context filter. Excalidraw sets one on each dark
+ * raster image's own element canvas; without it the CSS filter on the
+ * whole drawing turns the image negative. Supply only that drawImage
+ * operation, in this editor page, leaving its crop and transform intact. */
+function supportDarkImageFilter() {
+	const context = CanvasRenderingContext2D.prototype;
+	if (Reflect.has(context, "filter")) return;
+	const drawImage = context.drawImage;
+	const bitmaps = new WeakMap<HTMLImageElement, HTMLCanvasElement>();
+	context.drawImage = function (
+		this: CanvasRenderingContext2D,
+		...args: [CanvasImageSource, ...number[]]
+	) {
+		const source = args[0];
+		if (
+			this.filter === IMAGE_INVERT_FILTER &&
+			source instanceof HTMLImageElement
+		) {
+			let bitmap = bitmaps.get(source);
+			if (!bitmap) {
+				bitmap = darkImageBitmap(source);
+				bitmaps.set(source, bitmap);
+			}
+			args[0] = bitmap;
+		}
+		Reflect.apply(drawImage, this, args);
+	};
+}
+
+function darkImageBitmap(image: HTMLImageElement) {
+	const canvas = document.createElement("canvas");
+	canvas.width = image.naturalWidth;
+	canvas.height = image.naturalHeight;
+	const context = canvas.getContext("2d", { willReadFrequently: true });
+	if (!context) throw new Error("No 2D canvas for the drawing's image");
+	context.drawImage(image, 0, 0);
+	const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+	const data = pixels.data;
+	for (let i = 0; i < data.length; i += 4) {
+		// invert(100%) then hue-rotate(180deg): reflect the luminance,
+		// keeping each channel's distance from it. Clamp before saturate.
+		let r = data[i] ?? 0;
+		let g = data[i + 1] ?? 0;
+		let b = data[i + 2] ?? 0;
+		const shift = 255 - 2 * (0.213 * r + 0.715 * g + 0.072 * b);
+		r = Math.max(0, Math.min(255, r + shift));
+		g = Math.max(0, Math.min(255, g + shift));
+		b = Math.max(0, Math.min(255, b + shift));
+		const grey = 0.213 * r + 0.715 * g + 0.072 * b;
+		data[i] = grey + 1.25 * (r - grey);
+		data[i + 1] = grey + 1.25 * (g - grey);
+		data[i + 2] = grey + 1.25 * (b - grey);
+	}
+	context.putImageData(pixels, 0, 0);
+	return canvas;
+}
+
+supportDarkImageFilter();
+
 /** Give the embedded images of SVG, a dark export, their colours back.
  * WebKit draws a CSS filter function in a `filter` attribute only on the
  * outer <svg>, where the slide's own goes, and ignores Excalidraw's on each
