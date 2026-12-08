@@ -591,4 +591,52 @@ remember it for the session."
       (should (eq (portal-input-gui--key-window-js "return true;") 'none))
       (portal-integration-test--emacs-input))))
 
+(defun portal-input-gui--locked (locked)
+  "Wait until the selected pane's page has the pointer LOCKED, or has not.
+Fail with what WebKit answered, if it refused."
+  (let ((deadline (+ (float-time) 10))
+        (check "return {locked: !!document.pointerLockElement, refused: window.refused};")
+        state)
+    (while (progn (setq state (portal-excalidraw-gui--js check))
+                  (and (not (eq (and (plist-get state :locked) t) locked))
+                       (< (float-time) deadline)))
+      (accept-process-output nil 0.02))
+    (unless (eq (and (plist-get state :locked) t) locked)
+      (ert-fail (format "The pointer stayed %s; WebKit refused it %S"
+                        (if locked "free" "locked") (plist-get state :refused))))))
+
+(ert-deftest portal-input-gui-web-pointer-lock-and-escapes-free-it ()
+  :tags '(:gui)
+  (portal-test--with-web
+    (skip-unless (file-executable-p (portal-server-program-file)))
+    (select-frame-set-input-focus (selected-frame))
+    (sit-for 0.1)
+    (portal-hello)
+    (portal-test--wait-for-page "Hello, world!")
+    (portal-excalidraw-gui--js
+     "const button = document.createElement('button');
+      button.style.cssText = 'position:fixed;inset:0;width:100%;height:100%';
+      window.refused = null;
+      document.addEventListener('pointerlockerror', () => refused = 'pointerlockerror');
+      button.onclick = () => {
+        const asked = button.requestPointerLock();
+        if (asked) asked.catch((e) => refused = e.name + ': ' + e.message);
+      };
+      document.body.append(button);
+      return true;")
+    (portal-input-gui--page-visible)
+    ;; A click locks the pointer, as it does for a game in a browser, and
+    ;; Escape frees it, with the keyboard still the page's.
+    (should (portal-test-native-click 50 50))
+    (portal-input-gui--locked t)
+    (portal-test-native-key 53 0 "\e")
+    (portal-input-gui--locked nil)
+    (should (plist-get (portal--inspect (portal-view-target)) :focused))
+    ;; Going back to Emacs frees it too.
+    (should (portal-test-native-click 50 50))
+    (portal-input-gui--locked t)
+    (portal-test-native-key 50 portal-input-gui--control "`")
+    (portal-input-gui--locked nil)
+    (setq unread-command-events nil)))
+
 (provide 'portal-input-gui-tests)

@@ -769,6 +769,16 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
         })
     }
 
+    /// A page asks to lock the pointer, as a game does to steer with the
+    /// mouse, and gets it, as it does in a browser: WebKit asks only for a
+    /// page that has the keyboard, after a click or key, and Escape frees
+    /// the pointer. WebKit asks through this private delegate method and
+    /// refuses every page that has no answer.
+    @objc(_webViewDidRequestPointerLock:completionHandler:)
+    func webViewDidRequestPointerLock(_ webView: WKWebView, completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(true)
+    }
+
     /// A page asks to use the camera or microphone, and the core decides
     /// whether it may. When the core leaves it to the user, a sheet asks, as
     /// the page's own dialogs do, and the core keeps a grant. One the user
