@@ -5,7 +5,7 @@
 (require 'browse-url)
 (require 'subr-x)
 
-(declare-function portal--inspect "portal-view" (target))
+(declare-function portal--terminal-grid "portal-terminal" (target))
 (declare-function portal--terminal-cells "portal-terminal" (target columns first last))
 (declare-function portal--terminal-highlight "portal-terminal" (target columns anchor point))
 (declare-function portal--terminal-scroll "portal-terminal" (target row prompt))
@@ -33,11 +33,9 @@
   (or (portal-view-target) (user-error "Bring the terminal here with RET first")))
 
 (defun portal-terminal--grid ()
-  (let* ((state (portal--inspect (portal-terminal--shown)))
-         (cols (plist-get state :columns))
-         (rows (plist-get state :rows))
-         (top (or (plist-get state :offset) 0))
-         (total (max (+ top rows) (or (plist-get state :total) 0))))
+  (pcase-let ((`(,cols ,rows ,top ,total) (portal--terminal-grid (portal-terminal--shown))))
+    ;; A scrollbar update can trail the resize that changed ROWS.
+    (setq total (max (+ top rows) total))
     (unless (and (> cols 0) (> rows 0)) (user-error "Terminal grid is not ready"))
     (when (and portal-terminal--cell
                (or (/= cols portal-terminal--columns)
@@ -91,6 +89,11 @@
     map)
   "Extra keys while a terminal's copy cursor is visible.")
 
+;; Share the first command's geometry with minor mode setup, never
+;; across commands. An absolute jump already knows its destination.
+(defvar portal-terminal--entry-grid nil)
+(defvar portal-terminal--entry-motion nil)
+
 (define-minor-mode portal-terminal-copy-mode
   "Navigate the live terminal with a separate keyboard cursor.
 The first motion after leaving Ghostty turns this on.  Set a mark
@@ -99,15 +102,20 @@ RET follows a visible URL at the cursor, otherwise it resumes input."
   :lighter " Copy" :keymap portal-terminal-copy-mode-map
   (if portal-terminal-copy-mode
       (condition-case err
-          (pcase-let ((`(,cols ,rows ,top ,_) (portal-terminal--grid)))
+          (pcase-let ((`(,cols ,rows ,top ,total)
+                       (or portal-terminal--entry-grid (portal-terminal--grid))))
             (when (or (portal-input-focused-p) portal-input--origin) (portal-input-unfocus))
             (setq portal-terminal--columns cols)
             (unless portal-terminal--cell
-              (let ((row (+ top rows -1)))
-                (while (and (> row top) (string-blank-p (portal-terminal--row-text row)))
-                  (cl-decf row))
-                (setq portal-terminal--cell (* row cols))))
-            (portal-terminal--paint)
+              (setq portal-terminal--cell
+                    (pcase portal-terminal--entry-motion
+                      ('first 0)
+                      ('last (* cols (1- total)))
+                      (_ (let ((row (+ top rows -1)))
+                           (while (and (> row top) (string-blank-p (portal-terminal--row-text row)))
+                             (cl-decf row))
+                           (* row cols))))))
+            (unless portal-terminal--entry-motion (portal-terminal--paint))
             (add-hook 'portal-input-focus-change-hook #'portal-terminal--resumed nil t)
             (add-hook 'portal-view-close-hook #'portal-terminal--dismiss nil t))
         (error (setq portal-terminal-copy-mode nil portal-terminal--cell nil)
@@ -134,12 +142,16 @@ RET follows a visible URL at the cursor, otherwise it resumes input."
   (portal-terminal-find-end)
   (portal-terminal-focus))
 
-(defun portal-terminal--begin ()
-  (unless portal-terminal-copy-mode (portal-terminal-copy-mode 1))
-  (portal-terminal--grid))
+(defun portal-terminal--begin (&optional motion)
+  (let ((grid (portal-terminal--grid)))
+    (unless portal-terminal-copy-mode
+      (let ((portal-terminal--entry-grid grid)
+            (portal-terminal--entry-motion motion))
+        (portal-terminal-copy-mode 1)))
+    grid))
 
 (defun portal-terminal--move (how count)
-  (pcase-let* ((`(,cols ,rows ,top ,total) (portal-terminal--begin))
+  (pcase-let* ((`(,cols ,rows ,top ,total) (portal-terminal--begin how))
                (pos portal-terminal--cell)
                (row (/ pos cols))
                (x (+ (% pos cols) (if portal-terminal--after 1 0)))
@@ -179,12 +191,17 @@ RET follows a visible URL at the cursor, otherwise it resumes input."
   ;; so a wide character earlier on the row doesn't shift later words.
   (let ((step (if (eq how 'back) -1 1)) found)
     (while (and (null found) (<= 0 row) (< row total))
-      (let ((text (portal-terminal--row-text row)) (start 0))
-        (while (and (or (< step 0) (null found))
+      (let* ((text (portal-terminal--row-text row))
+             (ascii (not (string-match-p "[^ -~]" text)))
+             (start 0) (column 0))
+        ;; Printable ASCII indexes are already columns. For other rows
+        ;; measure each span once, without allocating growing prefixes.
+        (while (and (if (< step 0) (< column x) (null found))
                     (string-match "[[:alnum:]_]+\\|[^[:space:][:alnum:]_]+" text start))
-          (setq start (match-end 0))
-          (let ((left (string-width (substring text 0 (match-beginning 0))))
-                (right (string-width (substring text 0 start))))
+          (let* ((a (match-beginning 0)) (b (match-end 0))
+                 (left (if ascii a (+ column (string-width text start a))))
+                 (right (if ascii b (+ left (string-width text a b)))))
+            (setq start b column right)
             (pcase how
               ('back (when (< left x) (setq found left)))
               ('next (when (> left x) (setq found left)))
@@ -306,8 +323,8 @@ RET follows a visible URL at the cursor, otherwise it resumes input."
          (start 0) (case-fold-search t) url)
     (while (and (not url) (string-match "\\b\\(?:https?://\\|mailto:\\)[^[:space:]<>\"']+" text start))
       (setq start (match-end 0))
-      (when (and (<= (string-width (substring text 0 (match-beginning 0))) x)
-                 (< x (string-width (substring text 0 start))))
+      (when (and (<= (string-width text 0 (match-beginning 0)) x)
+                 (< x (string-width text 0 start)))
         (setq url (string-trim-right (match-string 0 text) "[][.,;:!?)}]+"))))
     (if url (browse-url url) (portal-terminal-copy-resume))))
 

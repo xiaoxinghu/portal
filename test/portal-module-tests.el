@@ -24,6 +24,7 @@
     (portal--terminal-paste 2 . 3) (portal--terminal-text 1 . 1)
     (portal--terminal-theme 1 . 2) (portal--terminal-themes 0 . 0)
     (portal--terminal-text-size 2 . 2) (portal--terminal-opacity 1 . 1)
+    (portal--terminal-grid 1 . 1)
     (portal--terminal-cells 4 . 4) (portal--terminal-highlight 4 . 4)
     (portal--terminal-scroll 3 . 3) (portal--terminal-find 2 . 2)
     (portal--terminal-find-step 2 . 2)
@@ -327,6 +328,8 @@
         (web (portal--open "web" nil)))
     (unwind-protect
         (progn
+          (should (equal (portal--terminal-grid terminal) '(80 24 17 50)))
+          (should-error (portal--terminal-grid web))
           (should (portal--terminal-find terminal "a:b"))
           (should (portal--terminal-find-step terminal t))
           (should (portal--terminal-find terminal ""))

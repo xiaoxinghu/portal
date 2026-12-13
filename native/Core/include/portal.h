@@ -395,6 +395,13 @@ bool portal_terminal_press_enter(portal_view *terminal, portal_text *error);
 /* Read all of TERMINAL's text, its scrollback and screen.  macOS reads it by
    selecting everything, and leaves that selection active. */
 bool portal_terminal_read_text(portal_view *terminal, portal_text *text, portal_text *error);
+/* A motion needs only the live geometry, without describing the whole
+   view or acknowledging an outstanding terminal change. */
+typedef struct portal_grid {
+    int64_t columns, rows, offset, total;
+} portal_grid;
+bool portal_terminal_grid(portal_view *terminal, portal_grid *grid, portal_text *error);
+
 /* Copy mode uses inclusive, zero-based cells in the whole screen, including
    scrollback. A negative point clears the highlight. Scroll to an absolute
    row, or by a signed number of prompts. An empty query ends the search. */

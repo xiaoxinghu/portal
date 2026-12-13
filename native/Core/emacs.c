@@ -703,6 +703,23 @@ LISP_FUNCTION(Fterminal_opacity)
         : NULL;
 }
 
+LISP_FUNCTION(Fterminal_grid)
+{
+    portal_text target = {0}, error = {0};
+    portal_grid grid;
+    if (!read_text(env, args[0], &target))
+        return NULL;
+    bool ok = portal_terminals_grid(borrow(target), &grid, &error);
+    free(target.data);
+    if (!ok) {
+        fail(env, &error);
+        return NULL;
+    }
+    emacs_value items[] = {env->make_integer(env, grid.columns), env->make_integer(env, grid.rows),
+                           env->make_integer(env, grid.offset), env->make_integer(env, grid.total)};
+    return list(env, items, 4);
+}
+
 LISP_FUNCTION(Fterminal_cells)
 {
     portal_text target = {0}, text = {0}, error = {0};
@@ -1106,6 +1123,8 @@ static const struct export {
 #endif
     {"portal--terminal-paste", 2, 3, Fterminal_paste, NULL,
      "Paste TEXT into terminal TARGET; press Enter if ENTER is non-nil."},
+    {"portal--terminal-grid", 1, 1, Fterminal_grid, NULL,
+     "Return (COLUMNS ROWS OFFSET TOTAL) for TARGET without acknowledging changes."},
     {"portal--terminal-cells", 4, 4, Fterminal_cells, NULL,
      "Read TARGET's cells FIRST through LAST, at width COLUMNS, without selecting."},
     {"portal--terminal-highlight", 4, 4, Fterminal_cells, "highlight",

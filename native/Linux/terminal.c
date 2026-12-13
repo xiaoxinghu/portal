@@ -1872,6 +1872,16 @@ bool portal_terminal_press_enter(portal_view *view, portal_text *error)
     return true;
 }
 
+bool portal_terminal_grid(portal_view *view, portal_grid *grid, portal_text *error)
+{
+    struct terminal *terminal = terminal_of(view, error);
+    if (!terminal)
+        return false;
+    ghostty_surface_size_s size = ghostty_surface_size(terminal->surface);
+    *grid = (portal_grid) {size.columns, size.rows, terminal->scrollbar.offset, terminal->scrollbar.total};
+    return true;
+}
+
 static ghostty_point_s screen_cell(int64_t columns, int64_t cell)
 {
     return (ghostty_point_s) {GHOSTTY_POINT_SCREEN, GHOSTTY_POINT_COORD_EXACT,

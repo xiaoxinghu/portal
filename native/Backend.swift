@@ -448,6 +448,17 @@ public func portalTerminalPressEnter(_ terminal: OpaquePointer, _ error: UnsafeM
     return perform(error) { try session(terminal, as: TerminalSession.self).pressEnter() } != nil
 }
 
+@_cdecl("portal_terminal_grid")
+public func portalTerminalGrid(_ terminal: OpaquePointer, _ grid: UnsafeMutablePointer<portal_grid>,
+                               _ error: UnsafeMutablePointer<portal_text>) -> Bool {
+    let view = native(terminal)
+    guard let value = perform(error, { try session(view, as: TerminalSession.self).copyGrid() }) else {
+        return false
+    }
+    grid.pointee = value
+    return true
+}
+
 @_cdecl("portal_terminal_read_cells")
 public func portalTerminalReadCells(_ terminal: OpaquePointer, _ columns: Int64, _ first: Int64,
                                     _ last: Int64, _ text: UnsafeMutablePointer<portal_text>,

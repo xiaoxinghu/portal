@@ -13,6 +13,7 @@ final class TerminalSession: PortalView {
     func applyTheme(light: String?, dark: String?) throws {}
     func paste(_ text: String) throws {}
     func pressEnter() throws {}
+    func copyGrid() -> portal_grid { portal_grid() }
     func cells(_ columns: Int, _ range: ClosedRange<Int>) throws -> String { "" }
     func highlight(_ columns: Int, _ anchor: Int, _ point: Int) throws {}
     func scroll(_ row: Int, _ prompt: Bool) throws {}

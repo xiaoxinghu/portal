@@ -133,23 +133,55 @@ private final class CopyHighlight: NSView {
     var cell = CGSize.zero
     var padding: CGFloat = 0
     var offset = 0
-    var columns = 1
-    var anchor = 0
-    var point = 0
+    private var columns = 1
+    private var anchor = 0
+    private var point = 0
+
+    // Mark only the cells the cursor crossed. With a fixed anchor the
+    // rest of the selection hasn't changed, even across a long drag.
+    func move(columns: Int, anchor: Int, point: Int) {
+        let oldAnchor = self.anchor, oldPoint = self.point
+        let resized = self.columns != columns
+        self.columns = columns
+        self.anchor = anchor
+        self.point = point
+        guard !resized, cell.width > 0, cell.height > 0 else {
+            needsDisplay = true
+            return
+        }
+        if oldAnchor == anchor && oldPoint == point { return }
+        if oldAnchor == oldPoint && anchor == point {
+            invalidate(oldPoint, oldPoint)
+            invalidate(point, point)
+        } else {
+            if oldAnchor != anchor { invalidate(oldAnchor, anchor) }
+            invalidate(oldPoint, point)
+        }
+    }
+
+    private func invalidate(_ a: Int, _ b: Int) {
+        let low = min(a, b), high = max(a, b)
+        let first = low / columns, last = high / columns
+        let rect = CGRect(x: padding + CGFloat(first == last ? low % columns : 0) * cell.width,
+                          y: padding + CGFloat(first - offset) * cell.height,
+                          width: CGFloat(first == last ? high - low + 1 : columns) * cell.width,
+                          height: CGFloat(last - first + 1) * cell.height)
+        if bounds.intersects(rect) { setNeedsDisplay(rect.intersection(bounds)) }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard cell.width > 0, cell.height > 0 else { return }
         let lower = min(anchor, point), upper = max(anchor, point)
-        let first = max(offset, lower / columns)
-        let last = min(offset + Int(bounds.height / cell.height), upper / columns)
+        let first = max(offset + Int((dirtyRect.minY - padding) / cell.height), lower / columns)
+        let last = min(offset + Int((dirtyRect.maxY - padding) / cell.height), upper / columns)
         guard first <= last else { return }
+        NSColor.controlAccentColor.withAlphaComponent(0.38).setFill()
         for row in first...last {
             let left = max(0, lower - row * columns)
             let right = min(columns, upper - row * columns + 1)
             let y = padding + CGFloat(row - offset) * cell.height
             let rect = CGRect(x: padding + CGFloat(left) * cell.width, y: y,
                               width: CGFloat(right - left) * cell.width, height: cell.height)
-            NSColor.controlAccentColor.withAlphaComponent(0.38).setFill()
             rect.fill()
             if row == point / columns {
                 let cursor = CGRect(x: padding + CGFloat(point % columns) * cell.width, y: y,
@@ -189,8 +221,9 @@ private final class HostedTerminal: TerminalView, TerminalSurfaceTitleDelegate,
     func terminalDidUpdateSearchSelected(_ selected: Int?) { searchIndex = selected; session?.changed() }
 
     func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
+        let moved = self.scrollbar?.offset != scrollbar.offset
         self.scrollbar = scrollbar
-        redrawMarker()
+        if moved { redrawMarker() }
     }
 
     func highlight(_ columns: Int, _ anchor: Int, _ point: Int) throws {
@@ -203,11 +236,9 @@ private final class HostedTerminal: TerminalView, TerminalSurfaceTitleDelegate,
             marker.frame = bounds
             marker.autoresizingMask = [.width, .height]
             addSubview(marker)
+            redrawMarker()
         }
-        marker.columns = columns
-        marker.anchor = anchor
-        marker.point = point
-        redrawMarker()
+        marker.move(columns: columns, anchor: anchor, point: point)
     }
 
     private func redrawMarker() {
@@ -682,6 +713,11 @@ final class TerminalSession: PortalView {
 
     func pressEnter() throws {
         guard terminal.sendKey(.enter) else { throw NativeError.message("No terminal accepting input") }
+    }
+
+    func copyGrid() -> portal_grid {
+        portal_grid(columns: Int64(terminal.grid?.columns ?? 0), rows: Int64(terminal.grid?.rows ?? 0),
+                    offset: Int64(terminal.scrollbar?.offset ?? 0), total: Int64(terminal.scrollbar?.total ?? 0))
     }
 
     func cells(_ columns: Int, _ range: ClosedRange<Int>) throws -> String {

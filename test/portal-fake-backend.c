@@ -723,6 +723,12 @@ bool portal_terminal_read_text(portal_view *terminal, portal_text *text, portal_
     return true;
 }
 
+bool portal_terminal_grid(portal_view *terminal, portal_grid *grid, portal_text *error)
+{
+    *grid = (portal_grid) {80, 24, 17, 50};
+    return working(terminal, error);
+}
+
 bool portal_terminal_read_cells(portal_view *terminal, int64_t columns, int64_t first, int64_t last, portal_text *text, portal_text *error)
 {
     (void) columns;

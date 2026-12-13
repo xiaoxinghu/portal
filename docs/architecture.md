@@ -117,9 +117,10 @@ For keyboard copy, `portal-terminal-copy.el` tracks the point and mark in
 cells from the start of retained history. It asks for a cell range, a
 highlight, a scroll to a row or by prompts, a search query or a step through
 matches. On macOS the highlight is a transparent view over Ghostty and on
-Linux it is a Ghostty selection. The terminal stays live. Ghostty reports
-viewport geometry and search progress through `portal--inspect`. Match counts
-and selected indices trigger terminal change records.
+Linux it is a Ghostty selection. The terminal stays live. Each motion reads
+the current grid dimensions and scroll position through `portal--terminal-grid`,
+which leaves pending terminal notifications alone. Match counts and selected
+indices trigger terminal change records and are read through `portal--inspect`.
 
 Before creation,
 the core validates options: `:directory` must be a string, except for a

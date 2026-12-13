@@ -234,6 +234,12 @@ bool portal_terminals_text(portal_string target, portal_text *text, portal_text 
     return terminal && portal_terminal_read_text(terminal, text, error);
 }
 
+bool portal_terminals_grid(portal_string target, portal_grid *grid, portal_text *error)
+{
+    portal_view *terminal = portal_views_find(target, PORTAL_TERMINAL, error);
+    return terminal && portal_terminal_grid(terminal, grid, error);
+}
+
 bool portal_terminals_read_cells(portal_string target, int64_t columns, int64_t first, int64_t last, portal_text *text, portal_text *error)
 {
     portal_view *terminal = portal_views_find(target, PORTAL_TERMINAL, error);
