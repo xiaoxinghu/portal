@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Xiaoxing Hu <hi@xiaoxing.dev>
 Date: Fri, 20 Nov 2026 15:36:31 +1300
-Subject: [PATCH 2/6] embedded: replay a host's output without answering its
+Subject: [PATCH 2/7] embedded: replay a host's output without answering its
  queries
 
 ghostty_surface_write_buffer_replay parses as ghostty_surface_write_buffer
