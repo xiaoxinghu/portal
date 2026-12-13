@@ -4,6 +4,7 @@
 
 - [Quick project terminal](#quick-project-terminal)
 - [Independent terminals](#native-ghostty-terminal)
+- [Search and keyboard copy](#search-and-keyboard-copy)
 - [Names, projects and directories](#names-projects-and-directories)
 - [Choosing terminals](#choosing-terminals)
 - [The sidebar](#the-sidebar)
@@ -92,7 +93,8 @@ other TUIs use the real protocol engine, not Emacs text, WebKit or Bun.
 - Control-backtick (configurable via `portal-input-escape-key`),
   Escape twice [once turned on](keyboard.md#escape-twice), or
   **Return to Emacs** leaves Emacs in control. Use normal
-  bindings, then `RET` to re-enter Ghostty.
+  bindings, including [keyboard copy](#search-and-keyboard-copy), then
+  `RET` to re-enter Ghostty.
 - Mouse-select and use `Command-C` / `Command-V` for the macOS clipboard;
   trackpad or mouse wheel scrolls. Non-Latin IME composition remains manually
   unverified.
@@ -139,6 +141,49 @@ belong to no frame: switching to a terminal elsewhere moves its view, shell and
 scrollback. After `C-c C-k` the buffer stays and says the terminal has ended. Selection,
 numbering and cycling cover every terminal. Different buffers can display and
 run simultaneously.
+
+### Search and keyboard copy
+
+Press **Command-F** inside a terminal. Type in the Emacs minibuffer while
+Ghostty highlights matches in the terminal and its scrollback. Command-G
+moves to the next match (toward older output), Command-Shift-G to the
+previous one. In the minibuffer, `C-s` and `C-r` do the same. `RET` keeps
+the highlights and finishes the command. `C-g` cancels. Search counts come
+from Ghostty as it finds matches.
+
+To copy from the keyboard, press **Control-backtick** to give Emacs the
+keys. Try `C-p C-a C-SPC C-e M-w` to copy the row above the prompt. The
+first motion shows a copy cursor on the live terminal. `C-c C-t` toggles
+it explicitly. The shell keeps running, and until you leave Ghostty's input
+these Control and Meta keys still go to the program.
+
+| Operation | Emacs | Evil normal state |
+| --- | --- | --- |
+| Move a cell or row | `C-b`, `C-f`, `C-p`, `C-n` or arrows | `h`, `l`, `k`, `j` |
+| Move by words | `M-b`, `M-f` | `b`, `w`, `e` |
+| Start or end of row | `C-a`, `C-e` | `0`, `$` |
+| Oldest or newest row | `M-<`, `M->` | `gg`, `G` |
+| Page up or down | `M-v`, `C-v` | `C-b`, `C-f` (`C-u`, `C-d` for half pages) |
+| Previous or next shell prompt | `C-c C-p`, `C-c C-n` | `{`, `}` |
+| Start selection | `C-SPC` | `v` for cells, `V` for rows |
+| Copy to the kill ring | `M-w` | `y` |
+| Find, next, previous | `C-s`, Command-G, Command-Shift-G | `/`, `n`, `N` |
+| Follow a visible link | `RET` | `RET` |
+| Cancel selection, then leave copy mode | `C-g` | Escape |
+| Resume typing | `C-c C-c` in copy mode, or `RET` away from a link | `i` |
+
+Emacs regions end just before the later position. Evil visual selections
+include both ends. Evil keys apply only in Evil normal state. Rebind motions
+in `portal-terminal-mode-map` and the extra copy keys in
+`portal-terminal-copy-mode-map`. Command-F also works when Emacs has the
+keyboard. Use `M-x portal-terminal-find-end` to clear highlights.
+
+`RET` recognizes HTTP, HTTPS and mailto addresses printed on one row.
+Labels that hide the destination still need a native mouse click.
+Prompt jumps need shell integration. Finding or jumping to a prompt drops
+the copy cursor. The next motion starts from the last populated row in
+view. Copying reads the live cells, so output can overwrite them or push
+them out of history. A change in column count invalidates the selection.
 
 ### Names, projects and directories
 
@@ -833,9 +878,10 @@ know yet; `scripts/ghostty-version.py` reports
 [how far apart they are](rex.md#ghostty-versions). Themes come from the wrapper's bundled catalog;
 standalone Ghostty preferences are not loaded.
 Ghostty app-level window/tab commands are unimplemented; its Command bindings
-never apply, since the core routes them to Portal shortcuts or Emacs. Buffers
-contain instructions, not live terminal text, so Emacs search/movement cannot
-operate on it. Native input/presentation still shares Emacs's main thread:
+never apply, since the core routes them to Portal shortcuts or Emacs. The buffer
+holds instructions. [Keyboard copy](#search-and-keyboard-copy)
+addresses cells and searches Ghostty directly. Arbitrary Emacs text commands
+still operate on the instructions. Native input/presentation still shares Emacs's main thread:
 latency parity during GC or long-running Lisp is not guaranteed.
 
 `(portal--inspect (portal-view-target))` reports actual native surface, grid,

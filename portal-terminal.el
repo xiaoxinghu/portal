@@ -228,7 +228,9 @@ The terminal's text is the size of Emacs text in the frame that shows it,
 and zooms with this buffer: `text-scale-adjust', on Command-= and
 Command-- from inside Ghostty too, zooms this terminal alone.
 `portal-input-escape-key' always returns focus to Emacs; customize it
-to choose another key.  Scrollback belongs to Ghostty.  The mode line's
+to choose another key.  With Emacs in control, C-p and C-n move
+a copy cursor, C-SPC sets its mark and M-w copies.  Command-F searches
+even with Ghostty in control.  The mode line's
 light is lit while Ghostty has the keyboard and dimmed while Emacs has
 it, and :exited follows it once the program has exited.
 The terminal stays in its pane, whichever pane is selected.  Another
@@ -715,6 +717,7 @@ Whether to ask first follows `portal-terminal-confirm-kill'."
 
 (provide 'portal-terminal)
 (require 'portal-terminal-bindings)
+(require 'portal-terminal-copy)
 (require 'portal-terminal-quick)
 (require 'portal-terminal-choose)
 ;;; portal-terminal.el ends here

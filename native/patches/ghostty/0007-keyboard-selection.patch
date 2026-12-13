@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xiaoxing Hu <hi@xiaoxing.dev>
+Date: Sun, 13 Dec 2026 22:56:03 +1300
+Subject: [PATCH] embedded: highlight a range of cells and address the whole
+ history
+
+---
+ include/ghostty.h      |  1 +
+ src/apprt/embedded.zig | 18 +++++++++++++++++-
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 2dd0b4b..f2dfba1 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1289,6 +1289,7 @@ GHOSTTY_API void ghostty_surface_deny_clipboard_request(ghostty_surface_t,
+                                                            void*);
+ GHOSTTY_API bool ghostty_surface_has_selection(ghostty_surface_t);
+ GHOSTTY_API bool ghostty_surface_read_selection(ghostty_surface_t, ghostty_text_s*);
++GHOSTTY_API bool ghostty_surface_highlight(ghostty_surface_t, const ghostty_selection_s*);
+ GHOSTTY_API bool ghostty_surface_read_text(ghostty_surface_t,
+                                               ghostty_selection_s,
+                                               ghostty_text_s*);
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index 31b7360..eb76bd1 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -1735,7 +1735,8 @@ pub const CAPI = struct {
+ 
+             // Clamp our point to the screen bounds.
+             const clamped_x = @min(self.x, screen.pages.cols -| 1);
+-            const clamped_y = @min(self.y, screen.pages.rows -| 1);
++            const count: usize = if (tag == .screen) screen.pages.total_rows else screen.pages.rows;
++            const clamped_y: u32 = @intCast(@min(self.y, count -| 1));
+ 
+             return switch (self.coord_tag) {
+                 // Exact coordinates require a specific pin.
+@@ -2052,6 +2053,21 @@ pub const CAPI = struct {
+         return readTextLocked(surface, core_sel, result);
+     }
+ 
++    /// Set the visible selection without mouse input or copy-on-select.
++    export fn ghostty_surface_highlight(surface: *Surface, range: ?*const Selection) bool {
++        const core = &surface.core_surface;
++        {
++            core.renderer_state.mutex.lockUncancelable(global.io());
++            defer core.renderer_state.mutex.unlock(global.io());
++            const screen = core.renderer_state.terminal.screens.active;
++            const sel: ?terminal.Selection = if (range) |r| (r.core(screen) orelse return false) else null;
++            screen.select(sel) catch return false;
++            screen.dirty.selection = true;
++        }
++        surface.refresh();
++        return true;
++    }
++
+     /// Read some arbitrary text from the surface.
+     ///
+     /// This is an expensive operation so it shouldn't be called too

@@ -110,9 +110,19 @@ retry placement or close.
 ## Terminal rules and metadata
 
 The core owns terminal rules in `native/Core/terminals.c`. The platform supplies
-six terminal or engine primitives: list themes, apply a theme (a light and a
+terminal and engine primitives to list themes, apply a theme (a light and a
 dark name, the same name for a fixed theme, or the default),
-set the text size, paste text, press Enter, and read all text. Before creation,
+set the text size, paste text, press Enter, and read all text.
+For keyboard copy, `portal-terminal-copy.el` tracks the point and mark in
+cells from the start of retained history. It asks for a cell range, a
+highlight, a scroll to a row or by prompts, a search query or a step through
+matches. On macOS the highlight is a transparent view over Ghostty and on
+Linux it is a Ghostty selection. The terminal stays live. Each motion reads
+the current grid dimensions and scroll position through `portal--terminal-grid`,
+which leaves pending terminal notifications alone. Match counts and selected
+indices trigger terminal change records and are read through `portal--inspect`.
+
+Before creation,
 the core validates options: `:directory` must be a string, except for a
 [fed terminal](#rex-connections), made with `:fed`, which runs no process
 and takes neither `:command` nor `:argv`; `:command`, `:argv` and

@@ -125,11 +125,82 @@ private final class FrameStill: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+/// A transparent marker over the live grid. Never receives mouse events.
+@MainActor
+private final class CopyHighlight: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    var cell = CGSize.zero
+    var padding: CGFloat = 0
+    var offset = 0
+    private var columns = 1
+    private var anchor = 0
+    private var point = 0
+
+    // Mark only the cells the cursor crossed. With a fixed anchor the
+    // rest of the selection hasn't changed, even across a long drag.
+    func move(columns: Int, anchor: Int, point: Int) {
+        let oldAnchor = self.anchor, oldPoint = self.point
+        let resized = self.columns != columns
+        self.columns = columns
+        self.anchor = anchor
+        self.point = point
+        guard !resized, cell.width > 0, cell.height > 0 else {
+            needsDisplay = true
+            return
+        }
+        if oldAnchor == anchor && oldPoint == point { return }
+        if oldAnchor == oldPoint && anchor == point {
+            invalidate(oldPoint, oldPoint)
+            invalidate(point, point)
+        } else {
+            if oldAnchor != anchor { invalidate(oldAnchor, anchor) }
+            invalidate(oldPoint, point)
+        }
+    }
+
+    private func invalidate(_ a: Int, _ b: Int) {
+        let low = min(a, b), high = max(a, b)
+        let first = low / columns, last = high / columns
+        let rect = CGRect(x: padding + CGFloat(first == last ? low % columns : 0) * cell.width,
+                          y: padding + CGFloat(first - offset) * cell.height,
+                          width: CGFloat(first == last ? high - low + 1 : columns) * cell.width,
+                          height: CGFloat(last - first + 1) * cell.height)
+        if bounds.intersects(rect) { setNeedsDisplay(rect.intersection(bounds)) }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard cell.width > 0, cell.height > 0 else { return }
+        let lower = min(anchor, point), upper = max(anchor, point)
+        let first = max(offset + Int((dirtyRect.minY - padding) / cell.height), lower / columns)
+        let last = min(offset + Int((dirtyRect.maxY - padding) / cell.height), upper / columns)
+        guard first <= last else { return }
+        NSColor.controlAccentColor.withAlphaComponent(0.38).setFill()
+        for row in first...last {
+            let left = max(0, lower - row * columns)
+            let right = min(columns, upper - row * columns + 1)
+            let y = padding + CGFloat(row - offset) * cell.height
+            let rect = CGRect(x: padding + CGFloat(left) * cell.width, y: y,
+                              width: CGFloat(right - left) * cell.width, height: cell.height)
+            rect.fill()
+            if row == point / columns {
+                let cursor = CGRect(x: padding + CGFloat(point % columns) * cell.width, y: y,
+                                    width: cell.width, height: cell.height)
+                NSColor.white.setStroke()
+                NSBezierPath(rect: cursor.insetBy(dx: 0.5, dy: 0.5)).stroke()
+                NSColor.black.setStroke()
+                NSBezierPath(rect: cursor.insetBy(dx: 1.5, dy: 1.5)).stroke()
+            }
+        }
+    }
+}
+
 @MainActor
 private final class HostedTerminal: TerminalView, TerminalSurfaceTitleDelegate,
     TerminalSurfacePwdDelegate, TerminalSurfaceGridResizeDelegate, TerminalSurfaceLifecycleDelegate,
     TerminalSurfaceCloseDelegate, TerminalSurfaceOpenURLDelegate, TerminalSurfaceProgressReportDelegate,
-    TerminalSurfaceMouseShapeDelegate, NativeSurface {
+    TerminalSurfaceMouseShapeDelegate, TerminalSurfaceScrollbarDelegate,
+    TerminalSurfaceSearchDelegate, NativeSurface {
     var nativeView: NSView { pane ?? self }
     var input: NativeInput? { session?.input }
     weak var session: TerminalSession?
@@ -139,6 +210,47 @@ private final class HostedTerminal: TerminalView, TerminalSurfaceTitleDelegate,
     var terminalTitle = ""
     var workingDirectory = ""
     var grid: TerminalGridMetrics?
+    var scrollbar: TerminalScrollbar?
+    var searchTotal: Int?
+    var searchIndex: Int?
+    private let marker = CopyHighlight()
+
+    func terminalDidStartSearch(needle: String?) {}
+    func terminalDidEndSearch() { searchTotal = nil; searchIndex = nil }
+    func terminalDidUpdateSearchTotal(_ total: Int?) { searchTotal = total; session?.changed() }
+    func terminalDidUpdateSearchSelected(_ selected: Int?) { searchIndex = selected; session?.changed() }
+
+    func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
+        let moved = self.scrollbar?.offset != scrollbar.offset
+        self.scrollbar = scrollbar
+        if moved { redrawMarker() }
+    }
+
+    func highlight(_ columns: Int, _ anchor: Int, _ point: Int) throws {
+        if point < 0 {
+            marker.removeFromSuperview()
+            return
+        }
+        guard let grid, columns == Int(grid.columns) else { throw NativeError.message("Terminal resized") }
+        if marker.superview == nil {
+            marker.frame = bounds
+            marker.autoresizingMask = [.width, .height]
+            addSubview(marker)
+            redrawMarker()
+        }
+        marker.move(columns: columns, anchor: anchor, point: point)
+    }
+
+    private func redrawMarker() {
+        guard marker.superview != nil, let grid else { return }
+        let scale = window?.backingScaleFactor ?? 1
+        marker.padding = CGFloat(Self.padding)
+        marker.cell = CGSize(width: CGFloat(grid.cellWidthPixels) / scale,
+                             height: CGFloat(grid.cellHeightPixels) / scale)
+        marker.offset = Int(scrollbar?.offset ?? 0)
+        marker.needsDisplay = true
+    }
+
     var terminalSurface: TerminalSurface?
     /// The process has ended. The view stays, showing its last output.
     var exited = false
@@ -321,7 +433,9 @@ private final class HostedTerminal: TerminalView, TerminalSurfaceTitleDelegate,
     }
     func terminalDidResize(_ size: TerminalGridMetrics) {
         guard size != grid else { return }
+        if grid?.columns != size.columns { marker.removeFromSuperview() }
         grid = size
+        redrawMarker()
         // A new cell size changes the frame that holds the grid, and the
         // pane's grid.
         if let fedTarget {
@@ -515,6 +629,10 @@ final class TerminalSession: PortalView {
              ("program", .string(terminal.program)),
              ("exited", .flag(terminal.exited))]
         return [("ready", .flag(terminal.terminalSurface != nil))] + program + [
+         ("offset", .integer(Int(terminal.scrollbar?.offset ?? 0))),
+         ("total", .integer(Int(terminal.scrollbar?.total ?? 0))),
+         ("search-total", .integer(terminal.searchTotal ?? -1)),
+         ("search-index", .integer(terminal.searchIndex ?? -1)),
          ("progress", .string(terminal.progress)),
          ("columns", .integer(Int(terminal.grid?.columns ?? 0))),
          ("rows", .integer(Int(terminal.grid?.rows ?? 0))),
@@ -595,6 +713,41 @@ final class TerminalSession: PortalView {
 
     func pressEnter() throws {
         guard terminal.sendKey(.enter) else { throw NativeError.message("No terminal accepting input") }
+    }
+
+    func copyGrid() -> portal_grid {
+        portal_grid(columns: Int64(terminal.grid?.columns ?? 0), rows: Int64(terminal.grid?.rows ?? 0),
+                    offset: Int64(terminal.scrollbar?.offset ?? 0), total: Int64(terminal.scrollbar?.total ?? 0))
+    }
+
+    func cells(_ columns: Int, _ range: ClosedRange<Int>) throws -> String {
+        guard let grid = terminal.grid, columns == Int(grid.columns),
+              let text = terminal.terminalSurface?.textInCells(range, columns: columns)
+        else { throw NativeError.message("Terminal cells are unavailable") }
+        return text
+    }
+
+    func highlight(_ columns: Int, _ anchor: Int, _ point: Int) throws {
+        try terminal.highlight(columns, anchor, point)
+    }
+
+    func scroll(_ row: Int, _ prompt: Bool) throws {
+        let moved = prompt ? terminal.jumpToPrompt(by: Int16(row)) : terminal.scrollToRow(UInt(row))
+        if !moved { throw NativeError.message("Cannot scroll this terminal") }
+    }
+
+    func find(_ query: String) throws {
+        terminal.terminalDidEndSearch()
+        if query.isEmpty {
+            terminal.performBindingAction("end_search")
+        } else if !terminal.performBindingAction("search:" + query) {
+            throw NativeError.message("Cannot search this terminal")
+        }
+    }
+
+    func findStep(_ backward: Bool) throws {
+        guard terminal.performBindingAction(backward ? "navigate_search:previous" : "navigate_search:next")
+        else { throw NativeError.message("No terminal search in progress") }
     }
 
     /// Select all and read the selection, which stays active.

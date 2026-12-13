@@ -305,6 +305,11 @@ if(BUILD_TESTING)
             -l "${CMAKE_SOURCE_DIR}/test/portal-input-tests.el"
             ${ert_batch})
     set_tests_properties(input PROPERTIES TIMEOUT 30)
+    add_test(NAME terminal-copy
+        COMMAND ${test_emacs} -L "${CMAKE_SOURCE_DIR}" ${elpa_load_path}
+            -l "${CMAKE_SOURCE_DIR}/test/portal-terminal-copy-tests.el"
+            ${ert_batch})
+    set_tests_properties(terminal-copy PROPERTIES TIMEOUT 30)
     add_test(NAME terminal-bindings
         COMMAND ${test_emacs} -L "${CMAKE_SOURCE_DIR}"
             -l "${CMAKE_SOURCE_DIR}/test/portal-terminal-bindings-tests.el"

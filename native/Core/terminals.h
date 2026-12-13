@@ -57,4 +57,15 @@ bool portal_terminals_paste(portal_string target, portal_string text, bool enter
 /* All of TARGET's text: scrollback and screen. */
 bool portal_terminals_text(portal_string target, portal_text *text, portal_text *error);
 
+bool portal_terminals_grid(portal_string target, portal_grid *grid, portal_text *error);
+
+/* Copy mode uses inclusive, zero-based cells in the whole screen, including
+   scrollback. A negative point clears the highlight. Scroll to an absolute
+   row, or by a signed number of prompts. An empty query ends the search. */
+bool portal_terminals_read_cells(portal_string target, int64_t columns, int64_t first, int64_t last, portal_text *text, portal_text *error);
+bool portal_terminals_highlight(portal_string target, int64_t columns, int64_t anchor, int64_t point, portal_text *error);
+bool portal_terminals_scroll(portal_string target, int64_t row, bool prompt, portal_text *error);
+bool portal_terminals_find(portal_string target, portal_string query, portal_text *error);
+bool portal_terminals_find_step(portal_string target, bool backward, portal_text *error);
+
 #endif

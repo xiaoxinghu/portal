@@ -723,6 +723,47 @@ bool portal_terminal_read_text(portal_view *terminal, portal_text *text, portal_
     return true;
 }
 
+bool portal_terminal_grid(portal_view *terminal, portal_grid *grid, portal_text *error)
+{
+    *grid = (portal_grid) {80, 24, 17, 50};
+    return working(terminal, error);
+}
+
+bool portal_terminal_read_cells(portal_view *terminal, int64_t columns, int64_t first, int64_t last, portal_text *text, portal_text *error)
+{
+    (void) columns;
+    (void) first;
+    (void) last;
+    return portal_terminal_read_text(terminal, text, error);
+}
+
+bool portal_terminal_highlight(portal_view *terminal, int64_t columns, int64_t anchor, int64_t point, portal_text *error)
+{
+    (void) columns;
+    (void) anchor;
+    (void) point;
+    return working(terminal, error);
+}
+
+bool portal_terminal_scroll(portal_view *terminal, int64_t row, bool prompt, portal_text *error)
+{
+    (void) row;
+    (void) prompt;
+    return working(terminal, error);
+}
+
+bool portal_terminal_find(portal_view *terminal, portal_string query, portal_text *error)
+{
+    (void) query;
+    return working(terminal, error);
+}
+
+bool portal_terminal_find_step(portal_view *terminal, bool backward, portal_text *error)
+{
+    (void) backward;
+    return working(terminal, error);
+}
+
 /* Whether a fed primitive may run on TERMINAL: a working fed terminal,
    whose "fed" is a string from now on. */
 static bool fed_working(struct portal_view *terminal, portal_text *error)

@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xiaoxing Hu <hi@xiaoxing.dev>
+Date: Sun, 13 Dec 2026 22:54:18 +1300
+Subject: [PATCH] Expose a non-selecting screen cell read on TerminalSurface
+
+---
+ .../Surface/TerminalSurface+TouchSelection.swift            | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/Sources/GhosttyTerminal/Surface/TerminalSurface+TouchSelection.swift b/Sources/GhosttyTerminal/Surface/TerminalSurface+TouchSelection.swift
+index 0842dba..fe7669b 100644
+--- a/Sources/GhosttyTerminal/Surface/TerminalSurface+TouchSelection.swift
++++ b/Sources/GhosttyTerminal/Surface/TerminalSurface+TouchSelection.swift
+@@ -7,6 +7,12 @@ import Foundation
+ import GhosttyKit
+ 
+ extension TerminalSurface {
++    /// Read an inclusive linear range in the screen (including history)
++    /// without disturbing a mouse selection or writing to the clipboard.
++    public func textInCells(_ range: ClosedRange<Int>, columns: Int) -> String? {
++        readCells(range, columns: columns)?.text
++    }
++
+     struct CellText {
+         let text: String
+         let firstBaseline: CGPoint
