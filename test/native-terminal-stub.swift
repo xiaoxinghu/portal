@@ -13,11 +13,17 @@ final class TerminalSession: PortalView {
     func applyTheme(light: String?, dark: String?) throws {}
     func paste(_ text: String) throws {}
     func pressEnter() throws {}
+    func cells(_ columns: Int, _ range: ClosedRange<Int>) throws -> String { "" }
+    func highlight(_ columns: Int, _ anchor: Int, _ point: Int) throws {}
+    func scroll(_ row: Int, _ prompt: Bool) throws {}
+    func find(_ query: String) throws {}
+    func findStep(_ backward: Bool) throws {}
     func text() throws -> String { "" }
     func parse(_ output: Data) throws {}
     func drain() throws {}
     func pending() throws -> Int { 0 }
-    func place(_ frame: CGRect) throws {}
+    func place(_ frame: CGRect, fromBottom: Bool) throws {}
+    func holdFrame(_ hold: Bool) throws {}
     func setTextSize(_ points: Double) throws {}
     func setOpacity(_ opacity: Double) throws {}
     func copy() throws {}

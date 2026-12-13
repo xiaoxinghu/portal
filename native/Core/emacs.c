@@ -332,6 +332,7 @@ STRINGS(terminal_themes, portal_terminals_themes(result, error))
 #ifdef PORTAL_TERMINAL_ENGINE
 STRINGS(terminal_engine, portal_terminal_engine(result, error))
 #endif
+STRINGS(terminal_find, portal_terminals_find(a[0], a[1], error))
 STRINGS(terminal_text, portal_terminals_text(a[0], result, error))
 STRINGS(launcher_detach, portal_launcher_detach(error))
 STRINGS(launcher_prepare, portal_launcher_prepare(error))
@@ -702,6 +703,52 @@ LISP_FUNCTION(Fterminal_opacity)
         : NULL;
 }
 
+LISP_FUNCTION(Fterminal_cells)
+{
+    portal_text target = {0}, text = {0}, error = {0};
+    emacs_value result = NULL;
+    if (!read_text(env, args[0], &target))
+        return NULL;
+    int64_t cells[3];
+    for (int i = 0; i < 3 && returning(env); i++)
+        cells[i] = env->extract_integer(env, args[i + 1]);
+    if (returning(env)) {
+        if (data)
+            result = done(env, portal_terminals_highlight(borrow(target), cells[0], cells[1],
+                                                         cells[2], &error), &error);
+        else if (portal_terminals_read_cells(borrow(target), cells[0], cells[1], cells[2],
+                                              &text, &error))
+            result = take_string(env, &text);
+        else
+            fail(env, &error);
+    }
+    free(target.data);
+    return result;
+}
+
+LISP_FUNCTION(Fterminal_scroll)
+{
+    portal_text target = {0}, error = {0};
+    emacs_value result = NULL;
+    int64_t row = env->extract_integer(env, args[1]);
+    if (returning(env) && read_text(env, args[0], &target))
+        result = done(env, portal_terminals_scroll(borrow(target), row,
+                                                   env->is_not_nil(env, args[2]), &error), &error);
+    free(target.data);
+    return result;
+}
+
+LISP_FUNCTION(Fterminal_find_step)
+{
+    portal_text target = {0}, error = {0};
+    emacs_value result = NULL;
+    if (read_text(env, args[0], &target))
+        result = done(env, portal_terminals_find_step(borrow(target),
+                                                      env->is_not_nil(env, args[1]), &error), &error);
+    free(target.data);
+    return result;
+}
+
 LISP_FUNCTION(Fterminal_text_size)
 {
     portal_text target = {0}, error = {0};
@@ -1059,6 +1106,16 @@ static const struct export {
 #endif
     {"portal--terminal-paste", 2, 3, Fterminal_paste, NULL,
      "Paste TEXT into terminal TARGET; press Enter if ENTER is non-nil."},
+    {"portal--terminal-cells", 4, 4, Fterminal_cells, NULL,
+     "Read TARGET's cells FIRST through LAST, at width COLUMNS, without selecting."},
+    {"portal--terminal-highlight", 4, 4, Fterminal_cells, "highlight",
+     "Highlight TARGET's cells at width COLUMNS from ANCHOR to POINT, or clear at -1."},
+    {"portal--terminal-scroll", 3, 3, Fterminal_scroll, NULL,
+     "Scroll TARGET to ROW, or by ROW prompts if PROMPT is non-nil."},
+    {"portal--terminal-find", 2, 2, STRINGS_FUNCTION(terminal_find, RESULT_T),
+     "Search TARGET for QUERY, ending the search if empty."},
+    {"portal--terminal-find-step", 2, 2, Fterminal_find_step, NULL,
+     "Find the next match in TARGET or, with BACKWARD, the previous."},
     {"portal--terminal-text", 1, 1, STRINGS_FUNCTION(terminal_text, RESULT_STRING),
      "Select all of TARGET's scrollback and return its text. Leaves the native selection "
      "active."},

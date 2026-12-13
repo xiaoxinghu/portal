@@ -448,6 +448,46 @@ public func portalTerminalPressEnter(_ terminal: OpaquePointer, _ error: UnsafeM
     return perform(error) { try session(terminal, as: TerminalSession.self).pressEnter() } != nil
 }
 
+@_cdecl("portal_terminal_read_cells")
+public func portalTerminalReadCells(_ terminal: OpaquePointer, _ columns: Int64, _ first: Int64,
+                                    _ last: Int64, _ text: UnsafeMutablePointer<portal_text>,
+                                    _ error: UnsafeMutablePointer<portal_text>) -> Bool {
+    let view = native(terminal)
+    return perform(error, into: text) {
+        try session(view, as: TerminalSession.self).cells(Int(columns), Int(first)...Int(last))
+    }
+}
+
+@_cdecl("portal_terminal_highlight")
+public func portalTerminalHighlight(_ terminal: OpaquePointer, _ columns: Int64, _ anchor: Int64,
+                                    _ point: Int64, _ error: UnsafeMutablePointer<portal_text>) -> Bool {
+    let view = native(terminal)
+    return perform(error) {
+        try session(view, as: TerminalSession.self).highlight(Int(columns), Int(anchor), Int(point))
+    } != nil
+}
+
+@_cdecl("portal_terminal_scroll")
+public func portalTerminalScroll(_ terminal: OpaquePointer, _ row: Int64, _ prompt: Bool,
+                                 _ error: UnsafeMutablePointer<portal_text>) -> Bool {
+    let view = native(terminal)
+    return perform(error) { try session(view, as: TerminalSession.self).scroll(Int(row), prompt) } != nil
+}
+
+@_cdecl("portal_terminal_find")
+public func portalTerminalFind(_ terminal: OpaquePointer, _ query: portal_string,
+                               _ error: UnsafeMutablePointer<portal_text>) -> Bool {
+    let view = native(terminal), query = String(copying: query)
+    return perform(error) { try session(view, as: TerminalSession.self).find(query) } != nil
+}
+
+@_cdecl("portal_terminal_find_step")
+public func portalTerminalFindStep(_ terminal: OpaquePointer, _ backward: Bool,
+                                   _ error: UnsafeMutablePointer<portal_text>) -> Bool {
+    let view = native(terminal)
+    return perform(error) { try session(view, as: TerminalSession.self).findStep(backward) } != nil
+}
+
 @_cdecl("portal_terminal_read_text")
 public func portalTerminalReadText(_ terminal: OpaquePointer, _ text: UnsafeMutablePointer<portal_text>,
                                    _ error: UnsafeMutablePointer<portal_text>) -> Bool {

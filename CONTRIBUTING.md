@@ -64,6 +64,8 @@ today:
   `InMemoryTerminalSession`. With it on, the session parses its output through
   `ghostty_surface_write_buffer_replay`, so the surface answers no queries in
   it: the output of a Rex block, whose server has answered them already.
+- `0002-read-screen-cells.patch` exposes the wrapper's cell range reader
+  for keyboard copying without changing the mouse selection.
 
 The `libghostty-spm` CTest suite runs the patched package's in-memory session
 tests, on real Ghostty surfaces, including the tests the patches add.
@@ -332,6 +334,8 @@ The patches today:
   and in Emacs, which has loaded the system's FreeType, HarfBuzz, fontconfig,
   libxml2, libpng and zlib first, a thousand of its own calls went to those
   copies instead of its own.
+- `0007-keyboard-selection.patch` lets the host mark a selection without
+  sending mouse input and lets screen coordinates reach the scrollback.
 
 The first two are libghostty-spm's, so that a surface is fed the same way on
 both systems: its `Patches/ghostty/0002-host-managed-io.patch`, unchanged, and

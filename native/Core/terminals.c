@@ -234,6 +234,54 @@ bool portal_terminals_text(portal_string target, portal_text *text, portal_text 
     return terminal && portal_terminal_read_text(terminal, text, error);
 }
 
+bool portal_terminals_read_cells(portal_string target, int64_t columns, int64_t first, int64_t last, portal_text *text, portal_text *error)
+{
+    portal_view *terminal = portal_views_find(target, PORTAL_TERMINAL, error);
+    if (!terminal)
+        return false;
+    if (columns < 1 || columns > UINT16_MAX || first < 0 || last < first
+        || first / columns > UINT32_MAX || last / columns > UINT32_MAX)
+        return fail_with(error, "Invalid terminal cell range");
+    return portal_terminal_read_cells(terminal, columns, first, last, text, error);
+}
+
+bool portal_terminals_highlight(portal_string target, int64_t columns, int64_t anchor, int64_t point, portal_text *error)
+{
+    portal_view *terminal = portal_views_find(target, PORTAL_TERMINAL, error);
+    if (!terminal)
+        return false;
+    if (columns < 1 || columns > UINT16_MAX || anchor < 0 || point < -1
+        || anchor / columns > UINT32_MAX || point / columns > UINT32_MAX)
+        return fail_with(error, "Invalid terminal cell range");
+    return portal_terminal_highlight(terminal, columns, anchor, point, error);
+}
+
+bool portal_terminals_scroll(portal_string target, int64_t row, bool prompt, portal_text *error)
+{
+    portal_view *terminal = portal_views_find(target, PORTAL_TERMINAL, error);
+    if (!terminal)
+        return false;
+    if (prompt ? (row < INT16_MIN || row > INT16_MAX) : (row < 0 || row > UINT32_MAX))
+        return fail_with(error, "Invalid terminal scroll distance");
+    return portal_terminal_scroll(terminal, row, prompt, error);
+}
+
+bool portal_terminals_find(portal_string target, portal_string query, portal_text *error)
+{
+    portal_view *terminal = portal_views_find(target, PORTAL_TERMINAL, error);
+    if (!terminal)
+        return false;
+    return portal_terminal_find(terminal, query, error);
+}
+
+bool portal_terminals_find_step(portal_string target, bool backward, portal_text *error)
+{
+    portal_view *terminal = portal_views_find(target, PORTAL_TERMINAL, error);
+    if (!terminal)
+        return false;
+    return portal_terminal_find_step(terminal, backward, error);
+}
+
 void portal_terminal_changed(portal_string target)
 {
     portal_views_announce(target, PORTAL_TERMINAL, "terminal");

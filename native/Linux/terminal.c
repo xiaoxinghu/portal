@@ -75,6 +75,8 @@ struct terminal {
     double opacity, points;
     /* What it describes. */
     char *title, *pwd, *program, *progress;
+    ghostty_action_scrollbar_s scrollbar;
+    ssize_t search_total, search_index;
     bool exited;
     guint sampler; /* Samples the foreground program each second. */
     /* The pane, as the view last told it. */
@@ -383,6 +385,24 @@ static bool act(ghostty_app_t ghostty, ghostty_target_s target, ghostty_action_s
     (void) ghostty;
     struct terminal *terminal = terminal_of_target(target);
     switch (action.tag) {
+    case GHOSTTY_ACTION_SCROLLBAR:
+        if (terminal)
+            terminal->scrollbar = action.action.scrollbar;
+        return true;
+    case GHOSTTY_ACTION_SEARCH_TOTAL:
+        if (terminal) {
+            terminal->search_total = action.action.search_total.total;
+            changed(terminal);
+        }
+        return true;
+    case GHOSTTY_ACTION_SEARCH_SELECTED:
+        if (terminal) {
+            terminal->search_index = action.action.search_selected.selected;
+            changed(terminal);
+        }
+        return true;
+    case GHOSTTY_ACTION_END_SEARCH:
+        return true;
     case GHOSTTY_ACTION_SET_TITLE: {
         const char *title = action.action.set_title.title;
         if (terminal && !terminal->fed && title
@@ -1517,6 +1537,12 @@ static void terminal_describe(void *content, struct json *description)
                           size.columns, size.rows, terminal->points, size.cell_width_px,
                           size.cell_height_px);
     put(description, facts, (size_t) length);
+    length = snprintf(facts, sizeof facts,
+                      "\"offset\":%llu,\"total\":%llu,\"search-total\":%zd,\"search-index\":%zd,",
+                      (unsigned long long) terminal->scrollbar.offset,
+                      (unsigned long long) terminal->scrollbar.total,
+                      terminal->search_total, terminal->search_index);
+    put(description, facts, (size_t) length);
     /* A fed terminal's program runs elsewhere: the core describes it. */
     if (!terminal->fed) {
         describe_text(description, "title", terminal->title);
@@ -1614,6 +1640,7 @@ bool portal_linux_terminal_create(struct portal_view *view, const portal_option 
     struct terminal *terminal = calloc(1, sizeof *terminal);
     struct portal_stage *stage = terminal ? portal_linux_stage_new(view, &ghostty_source) : NULL;
     if (terminal) {
+        terminal->search_total = terminal->search_index = -1;
         terminal->view = view;
         terminal->fed = stage && feeding ? fed_new(terminal) : NULL;
     }
@@ -1843,6 +1870,76 @@ bool portal_terminal_press_enter(portal_view *view, portal_text *error)
     key.action = GHOSTTY_ACTION_RELEASE;
     ghostty_surface_key(terminal->surface, key);
     return true;
+}
+
+static ghostty_point_s screen_cell(int64_t columns, int64_t cell)
+{
+    return (ghostty_point_s) {GHOSTTY_POINT_SCREEN, GHOSTTY_POINT_COORD_EXACT,
+                              (uint32_t) (cell % columns), (uint32_t) (cell / columns)};
+}
+
+bool portal_terminal_read_cells(portal_view *view, int64_t columns, int64_t first,
+                                int64_t last, portal_text *text, portal_text *error)
+{
+    struct terminal *terminal = terminal_of(view, error);
+    if (!terminal)
+        return false;
+    ghostty_selection_s range = {screen_cell(columns, first), screen_cell(columns, last), false};
+    ghostty_text_s result = {0};
+    if (columns != ghostty_surface_size(terminal->surface).columns
+        || !ghostty_surface_read_text(terminal->surface, range, &result))
+        return portal_linux_fail(error, "Terminal cells are unavailable");
+    *text = (portal_text) {strndup(result.text ? result.text : "", result.text_len), result.text_len};
+    ghostty_surface_free_text(terminal->surface, &result);
+    return text->data || portal_linux_fail(error, "Portal is out of memory");
+}
+
+bool portal_terminal_highlight(portal_view *view, int64_t columns, int64_t anchor,
+                               int64_t point, portal_text *error)
+{
+    struct terminal *terminal = terminal_of(view, error);
+    if (!terminal)
+        return false;
+    ghostty_selection_s range = {screen_cell(columns, anchor), screen_cell(columns, MAX(0, point)), false};
+    return ((point < 0 || columns == ghostty_surface_size(terminal->surface).columns)
+            && ghostty_surface_highlight(terminal->surface, point < 0 ? NULL : &range))
+        || portal_linux_fail(error, "Terminal cells are unavailable");
+}
+
+bool portal_terminal_scroll(portal_view *view, int64_t row, bool prompt, portal_text *error)
+{
+    struct terminal *terminal = terminal_of(view, error);
+    if (!terminal)
+        return false;
+    char action[64];
+    int n = snprintf(action, sizeof action, "%s:%lld", prompt ? "jump_to_prompt" : "scroll_to_row",
+                     (long long) row);
+    return ghostty_surface_binding_action(terminal->surface, action, (size_t) n)
+        || portal_linux_fail(error, "Cannot scroll this terminal");
+}
+
+bool portal_terminal_find(portal_view *view, portal_string query, portal_text *error)
+{
+    struct terminal *terminal = terminal_of(view, error);
+    if (!terminal)
+        return false;
+    terminal->search_total = terminal->search_index = -1;
+    GString *action = g_string_new(query.length ? "search:" : "end_search");
+    if (query.length)
+        g_string_append_len(action, query.data, (gssize) query.length);
+    bool ok = ghostty_surface_binding_action(terminal->surface, action->str, action->len);
+    g_string_free(action, true);
+    return ok || !query.length || portal_linux_fail(error, "Cannot search this terminal");
+}
+
+bool portal_terminal_find_step(portal_view *view, bool backward, portal_text *error)
+{
+    struct terminal *terminal = terminal_of(view, error);
+    if (!terminal)
+        return false;
+    const char *action = backward ? "navigate_search:previous" : "navigate_search:next";
+    return ghostty_surface_binding_action(terminal->surface, action, strlen(action))
+        || portal_linux_fail(error, "No terminal search in progress");
 }
 
 bool portal_terminal_read_text(portal_view *view, portal_text *text, portal_text *error)

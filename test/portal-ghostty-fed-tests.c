@@ -344,6 +344,25 @@ int main(int argc, char **argv)
         ghostty_frame_free(frame);
     CHECK(atomic_load(&frames) > 0);
 
+    /* Keyboard selection addresses rows in the entire history, including
+       rows whose index exceeds the height of the viewport. */
+    feed(surface, "\x1b[2J\x1b[3J\x1b[H");
+    uint32_t row = size.rows + 3u;
+    for (uint32_t i = 0; i < row; i++)
+        feed(surface, "line\r\n");
+    feed(surface, "target");
+    ghostty_selection_s range = {
+        {GHOSTTY_POINT_SCREEN, GHOSTTY_POINT_COORD_EXACT, 0, row},
+        {GHOSTTY_POINT_SCREEN, GHOSTTY_POINT_COORD_EXACT, 5, row}, false};
+    CHECK(ghostty_surface_highlight(surface, &range));
+    ghostty_text_s selected = {0};
+    if (CHECK(ghostty_surface_read_selection(surface, &selected))) {
+        CHECK(selected.text_len == 6 && !memcmp(selected.text, "target", 6));
+        ghostty_surface_free_text(surface, &selected);
+    }
+    CHECK(ghostty_surface_highlight(surface, NULL));
+    CHECK(!ghostty_surface_has_selection(surface));
+
     ghostty_surface_free(surface);
     ghostty_app_free(app);
     printf("%d checks, %d failed\n", checks, failures);

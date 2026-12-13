@@ -1006,3 +1006,68 @@ The terminal does not use TRIGGER, so Emacs reads it, and STROKES after it."
          (list (cadr binding) (+ (ash 1 20) (ash 1 17)) (caddr binding))
          '(0 0 "a") '(36 0 "\r"))
         (should (equal portal-terminal-test--answer "a"))))))
+
+(ert-deftest portal-terminal-native-scrollback ()
+  :tags '(:gui)
+  (portal-terminal-test--session
+    (let ((target (portal-view-target)))
+      (portal-terminal-test--paste
+       "printf '\\033[2J\\033[H'; for i in {1..180}; do echo row-$i-haystack; done" t)
+      (portal-terminal-test--wait
+       (lambda () (> (plist-get (portal--inspect target) :offset) 100)))
+      (portal--terminal-scroll target 0 nil)
+      (portal-terminal-test--wait (lambda () (zerop (plist-get (portal--inspect target) :offset))))
+      (let* ((state (portal--inspect target))
+             (cols (plist-get state :columns))
+             (text (portal--terminal-cells target cols 0 (1- (* cols (plist-get state :total))))))
+        (should (string-match-p "row-1-haystack" text))
+        (should (string-match-p "row-180-haystack" text))
+        (portal--terminal-highlight target cols 0 3)
+        (portal--terminal-highlight target cols 0 -1))
+      (portal--terminal-find target "haystack")
+      (portal-terminal-test--wait
+       (lambda () (>= (plist-get (portal--inspect target) :search-total) 180)))
+      (let ((index (plist-get (portal--inspect target) :search-index)))
+        (portal--terminal-find-step target nil)
+        (portal-terminal-test--wait
+         (lambda () (/= index (plist-get (portal--inspect target) :search-index)))))
+      (portal--terminal-find target ""))))
+
+(ert-deftest portal-terminal-copy-and-find-from-live-view ()
+  :tags '(:gui)
+  (portal-terminal-test--session
+    (let ((target (portal-view-target))
+          (kill-ring nil) (interprogram-cut-function nil)
+          (portal-terminal-find-history nil))
+      (portal-terminal-test--paste
+       "printf '\\033[2J\\033[3J\\033[Halpha beta\\r\\nalpha gamma\\r\\n'; sleep 60" t)
+      (portal-terminal-test--wait
+       (lambda ()
+         (let ((cols (plist-get (portal--inspect target) :columns)))
+           (equal "alpha" (portal--terminal-cells target cols 0 4)))))
+      ;; ERT's long progress message can take several rows. Let Ghostty
+      ;; finish resizing before asking its search thread to track matches.
+      (message nil)
+      (redisplay t)
+      (portal-terminal-test--wait
+       (lambda ()
+         (let ((state (portal--inspect target)))
+           (= (plist-get state :rows) (plist-get state :total)))))
+      (minibuffer-with-setup-hook
+          (lambda () (setq unread-command-events (listify-key-sequence (kbd "alpha RET"))))
+        (portal-terminal-test--chord (list 3 portal-terminal-test--super "f")))
+      (should (equal portal-terminal--query "alpha"))
+      (portal-terminal-test--wait (lambda () (equal portal-terminal--count "1/2")))
+      (should (portal-input--action "focused" target))
+      (portal-terminal-test--chord (list 5 portal-terminal-test--super "g"))
+      (portal-terminal-test--wait (lambda () (equal portal-terminal--count "2/2")))
+      (portal-input-unfocus)
+      (portal-terminal-find-end)
+      (execute-kbd-macro (kbd "M-< C-SPC M-f M-w"))
+      (should (equal (car kill-ring) "alpha"))
+      (should (eq (key-binding (kbd "RET")) #'portal-terminal-copy-return))
+      (execute-kbd-macro (kbd "C-n C-a C-SPC C-e M-w"))
+      (should (equal (car kill-ring) "alpha gamma"))
+      (execute-kbd-macro (kbd "C-c C-c"))
+      (should-not portal-terminal-copy-mode)
+      (should (portal-input--action "focused" target)))))
