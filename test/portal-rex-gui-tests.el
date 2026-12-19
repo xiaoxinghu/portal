@@ -610,16 +610,17 @@ and the buffer current."
     (let* ((calls nil)
            (record (lambda (command) (push command calls))))
       (unwind-protect
-          (progn
+          (portal-rex-gui-tests--showing server
+            ;; Added with the module loaded, so it is asked for commands.
             (add-hook 'portal-terminal-command-functions record)
-            (portal-rex-gui-tests--showing server
-              (portal-fake-rex-command
-               server :output "block:fake-1"
-               :data "\e]133;C\amade\r\n\e]133;D;0\a\e]133;A\a$ marked")
-              ;; Shown, so parsed: the marks came before it.
-              (portal-rex-gui-tests--shows target "marked")
-              (accept-process-output nil 0.5)
-              (should-not calls)))
+            (should portal-terminal--command-listening)
+            (portal-fake-rex-command
+             server :output "block:fake-1"
+             :data "\e]133;C\amade\r\n\e]133;D;0\a\e]133;A\a$ marked")
+            ;; Shown, so parsed: the marks came before it.
+            (portal-rex-gui-tests--shows target "marked")
+            (accept-process-output nil 0.5)
+            (should-not calls))
         (remove-hook 'portal-terminal-command-functions record)))))
 
 ;;; A block's details
