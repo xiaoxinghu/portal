@@ -22,7 +22,7 @@
 (declare-function portal--terminal-cells "portal-terminal" (target columns first last))
 (declare-function portal--inspect "portal-view" (target))
 (declare-function portal--terminal-command-events "portal-terminal" (listen))
-(declare-function portal--terminal-commands "portal-terminal" (target))
+(declare-function portal--terminal-commands "portal-terminal" ())
 
 (defvar-local portal-terminal--last-buffer nil)
 (defvar-local portal-terminal--quick-root nil)
@@ -602,25 +602,29 @@ the buffer WHERE."
 (add-variable-watcher 'portal-terminal-command-functions
                       #'portal-terminal--command-functions-changed)
 
-(defun portal-terminal--commands (target)
-  "Run `portal-terminal-command-functions' for each command that ended in TARGET.
-On the native module's `command' record, in the terminal's buffer."
-  (let ((buffer (current-buffer)))
-    (dolist (command (portal--terminal-commands target))
-      (when (buffer-live-p buffer)
-        (with-current-buffer buffer
-          (let ((title (plist-get command :title)))
-            (with-demoted-errors "Portal terminal command: %S"
-              (run-hook-with-args
-               'portal-terminal-command-functions
-               (list :exit (plist-get command :exit)
-                     :duration (/ (plist-get command :nanoseconds) 1e9)
-                     :title (and (stringp title) (not (string-empty-p title)) title)))))))))
-  ;; A buffer killed with a function of its own on the hook told nobody.
-  (portal-terminal--command-sync))
+(defun portal-terminal--commands (&rest _)
+  "Run `portal-terminal-command-functions' for each command that ended.
+On the native module's `command' record.  Every command that waits is
+taken, whichever terminal it ended in, so that the functions hear those
+of several terminals in the order they ended; each is run in its
+terminal's buffer."
+  (dolist (command (portal--terminal-commands))
+    ;; A function may have closed the terminal of a later one.
+    (when-let* ((buffer (portal-view--target-buffer (plist-get command :target))))
+      (with-current-buffer buffer
+        (let ((title (plist-get command :title)))
+          (with-demoted-errors "Portal terminal command: %S"
+            (run-hook-with-args
+             'portal-terminal-command-functions
+             (list :exit (plist-get command :exit)
+                   :duration (/ (plist-get command :nanoseconds) 1e9)
+                   :title (and (stringp title) (not (string-empty-p title)) title)))))))))
 
 (setf (alist-get "command" portal-view-record-handlers nil nil #'equal)
       #'portal-terminal--commands)
+;; A view that closes takes its buffer's own functions from the count; the
+;; variable's watcher hears nothing of that.
+(add-hook 'portal-view-close-hook #'portal-terminal--command-sync)
 
 (defun portal-terminal--project-names (roots)
   "Return an alist from each of ROOTS to a short name that tells it apart.

@@ -298,7 +298,7 @@ void portal_terminal_changed(portal_string target)
 /* Commands that ended. */
 
 /* A command that ended, waiting for Emacs: its terminal's target, then one
-   JSON object. */
+   JSON object, which names the target too. */
 struct command {
     struct command *next;
     size_t target, length; /* How many bytes of DATA each takes. */
@@ -310,12 +310,6 @@ static struct {
     struct command *first, *last; /* Every terminal's, oldest first. */
 } commands;
 
-static bool ended_in(const struct command *command, portal_string target)
-{
-    return command->target == target.length
-        && !memcmp(command->data, target.data, target.length);
-}
-
 /* Drop the waiting commands of *TARGET, or of every terminal for NULL. */
 static void drop_commands(const portal_string *target)
 {
@@ -323,7 +317,8 @@ static void drop_commands(const portal_string *target)
     commands.last = NULL;
     while (*link) {
         struct command *command = *link;
-        if (!target || ended_in(command, *target)) {
+        if (!target || (command->target == target->length
+                        && !memcmp(command->data, target->data, target->length))) {
             *link = command->next;
             free(command);
         } else {
@@ -340,30 +335,32 @@ void portal_terminals_command_events(bool listen)
         drop_commands(NULL);
 }
 
+bool portal_terminal_commands_wanted(void)
+{
+    return commands.listening;
+}
+
 void portal_terminals_closed(portal_string target)
 {
     drop_commands(&target);
 }
 
-bool portal_terminals_commands(portal_string target, portal_text *json, portal_text *error)
+bool portal_terminals_commands(portal_text *json, portal_text *error)
 {
-    if (!portal_views_find(target, PORTAL_TERMINAL, error))
-        return false;
     struct json array = {0};
     put(&array, "[", 1);
-    for (const struct command *command = commands.first; command; command = command->next)
-        if (ended_in(command, target)) {
-            if (array.length > 1)
-                put(&array, ",", 1);
-            put(&array, command->data + command->target, command->length);
-        }
+    for (const struct command *command = commands.first; command; command = command->next) {
+        if (command != commands.first)
+            put(&array, ",", 1);
+        put(&array, command->data + command->target, command->length);
+    }
     put(&array, "]", 1);
     if (array.failed) {
         /* They wait on, for a call with memory to spare. */
         free(array.data);
         return fail_with(error, "Portal is out of memory");
     }
-    drop_commands(&target);
+    drop_commands(NULL);
     *json = (portal_text) {array.data, array.length};
     return true;
 }
@@ -377,11 +374,12 @@ void portal_terminal_command(portal_string target, int status, uint64_t nanoseco
         return;
     struct json json = {0};
     char numbers[64];
-    put(&json, "{", 1);
+    put(&json, "{\"target\":", 10);
+    put_string(&json, target);
     if (status >= 0)
-        put(&json, numbers, (size_t) snprintf(numbers, sizeof numbers, "\"exit\":%d,", status));
+        put(&json, numbers, (size_t) snprintf(numbers, sizeof numbers, ",\"exit\":%d", status));
     put(&json, numbers,
-        (size_t) snprintf(numbers, sizeof numbers, "\"nanoseconds\":%" PRIu64 ",\"title\":",
+        (size_t) snprintf(numbers, sizeof numbers, ",\"nanoseconds\":%" PRIu64 ",\"title\":",
                           nanoseconds));
     put_string(&json, title);
     put(&json, "}", 1);
@@ -396,9 +394,10 @@ void portal_terminal_command(portal_string target, int status, uint64_t nanoseco
         else
             commands.first = command;
         commands.last = command;
-        /* One record for each: a record whose commands an earlier one's
-           reader took finds none, and a record the pipe refused is made up
-           for by the next. */
+        /* One record for each.  Its reader takes every command that waits,
+           so that those of several terminals reach Emacs in the order they
+           ended: a later record may find none, and a record the pipe
+           refused is made up for by the next. */
         portal_notify((portal_string) {"command", 7}, target, NULL, 0);
     }
     free(json.data);

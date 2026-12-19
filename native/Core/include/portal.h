@@ -695,6 +695,10 @@ void portal_terminal_changed(portal_string target);
    so far. */
 void portal_terminal_command(portal_string target, int status, uint64_t nanoseconds,
                              portal_string title);
+/* Whether the core would keep a command that ends now.  While it would
+   not, a platform need not prepare one: a terminal nobody follows should
+   cost nothing when its commands end, not even a copy of its title. */
+bool portal_terminal_commands_wanted(void);
 /* TARGET, a fed terminal, would write LENGTH BYTES, any bytes, to its
    program: keys it encoded, a mouse report, a paste or a report of its
    own, as one write.  Writes reach the core in the order the terminal made

@@ -369,6 +369,20 @@ The New entries, which carry no terminal, are left out."
               (portal-fake-native-send (string-join records)))
             (should (equal (mapcar (lambda (call) (plist-get (cdr call) :title)) (reverse calls))
                            '(": one" ": two")))
+            ;; Those of several terminals too: the first record's reader takes
+            ;; them all, so a function hears them in the order they ended, not
+            ;; one terminal's and then the other's.
+            (setq calls nil)
+            (let ((records nil))
+              (cl-letf (((symbol-function 'portal-fake-native-send)
+                         (lambda (&rest reads) (setq records (append records reads)))))
+                (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "a")
+                (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "b")
+                (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "c"))
+              (portal-fake-native-send (string-join records)))
+            (should (equal (mapcar (lambda (call) (cons (car call) (plist-get (cdr call) :title)))
+                                   (reverse calls))
+                           (list (cons first "a") (cons second "b") (cons first "c"))))
             ;; A function of one terminal's buffer hears only that terminal.
             (setq calls nil)
             (remove-hook 'portal-terminal-command-functions record)
@@ -445,16 +459,24 @@ The New entries, which carry no terminal, are left out."
             (let ((portal-terminal-command-functions (list record)))
               (should (equal (portal-metadata-test--listening) '(t nil t nil t))))
             (should (equal (portal-metadata-test--listening) '(t nil t nil t nil)))
-            ;; A buffer killed with a function of its own says nothing: the
-            ;; next command that ends finds nobody, and stops the asking.
+            ;; A buffer killed with the only function, its own, stops the
+            ;; asking at once: a command that ends before anyone else listens
+            ;; is not kept for whoever listens next.
             (with-current-buffer second
               (add-hook 'portal-terminal-command-functions record nil t))
-            (kill-buffer second)
             (should (equal (portal-metadata-test--listening) '(t nil t nil t nil t)))
-            (setq calls nil)
-            (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "nobody's")
-            (should-not calls)
+            (kill-buffer second)
             (should (equal (portal-metadata-test--listening) '(t nil t nil t nil t nil)))
+            (setq calls nil)
+            (let ((records nil))
+              (cl-letf (((symbol-function 'portal-fake-native-send)
+                         (lambda (&rest reads) (setq records (append records reads)))))
+                (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "nobody's")
+                (add-hook 'portal-terminal-command-functions record))
+              (portal-fake-native-send (string-join records)))
+            (should-not calls)
+            (remove-hook 'portal-terminal-command-functions record)
+            (should (equal (portal-metadata-test--listening) '(t nil t nil t nil t nil t nil)))
             ;; A terminal whose mode hook adds its own function is heard
             ;; from its first command.
             (let* ((portal-terminal-mode-hook

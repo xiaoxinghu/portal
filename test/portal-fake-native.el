@@ -31,6 +31,7 @@ Showing, hiding and detaching start a new one, as the native module does.")
 (defun portal-fake-native-reset ()
   "Forget every view, the launcher panel and logged calls."
   (clrhash portal-fake-native--views)
+  (setq portal-fake-native--commands nil)
   (setq portal-fake-native--launcher nil)
   (setq portal-fake-native-log nil))
 
@@ -117,6 +118,10 @@ The selected frame is kept."
   (let ((hosted (plist-get (plist-get (portal-fake-native--view target) :options) :hosted))
         windows)
     (remhash target portal-fake-native--views)
+    ;; What waited for a terminal goes with it.
+    (setq portal-fake-native--commands
+          (cl-remove target portal-fake-native--commands
+                     :key (lambda (command) (plist-get command :target)) :test #'equal))
     ;; A hosted app's windows close with it, as the core closes them.
     (when hosted
       (maphash (lambda (window view)
@@ -390,32 +395,28 @@ module does."
   t)
 (defvar portal-fake-native-command-events nil
   "Whether Emacs asked for the commands that end, as the native module holds it.")
+(defvar portal-fake-native--commands nil
+  "The commands that ended and wait for Emacs, of every terminal, oldest first.")
 (defun portal--terminal-command-events (listen)
   "Keep the commands that end from now on if LISTEN, else drop those that wait."
   (portal-fake-native--call 'portal--terminal-command-events listen)
   (setq portal-fake-native-command-events (and listen t))
-  (unless listen
-    (maphash (lambda (target view)
-               (puthash target (plist-put view :commands nil) portal-fake-native--views))
-             portal-fake-native--views))
+  (unless listen (setq portal-fake-native--commands nil))
   t)
-(defun portal--terminal-commands (target)
-  "Return the commands that ended in TARGET and wait, oldest first; they wait no longer."
-  (unless (string-prefix-p "terminal:" target) (error "No Portal view %s" target))
-  (let ((view (portal-fake-native--view target)))
-    (prog1 (plist-get view :commands)
-      (puthash target (plist-put view :commands nil) portal-fake-native--views))))
+(defun portal--terminal-commands ()
+  "Return the commands that ended and wait, oldest first; they wait no longer."
+  (prog1 portal-fake-native--commands
+    (setq portal-fake-native--commands nil)))
 (defun portal-fake-native-command (target &rest command)
   "Have COMMAND end in terminal TARGET, and send its `command' record.
-COMMAND is a plist as the native module gives one: :nanoseconds and
-:title, and :exit when the shell reported a status.  As the native module
-does, keep it only while Emacs asked for commands, and send nothing
-otherwise."
+COMMAND is a plist as the native module gives one, without its :target:
+:nanoseconds and :title, and :exit when the shell reported a status.  As
+the native module does, keep it only while Emacs asked for commands, and
+send nothing otherwise."
   (when portal-fake-native-command-events
-    (let ((view (portal-fake-native--view target)))
-      (puthash target
-               (plist-put view :commands (append (plist-get view :commands) (list command)))
-               portal-fake-native--views))
+    (portal-fake-native--view target)
+    (setq portal-fake-native--commands
+          (append portal-fake-native--commands (list (cons :target (cons target command)))))
     (portal-fake-native-send (format "command %s\n" target))))
 (defun portal--web-appearance (appearance)
   (portal-fake-native--call 'portal--web-appearance appearance)

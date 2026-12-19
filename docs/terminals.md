@@ -274,7 +274,7 @@ terminal.
 `portal-terminal-command-functions` is an abnormal hook that runs when a
 command ends in a terminal, as a finished build or a failed test does. Each
 function is called with one plist, in the buffer of the terminal the command
-ran in, once for each command, in the order they ended:
+ran in, once for each command, in the order they ended, across terminals too:
 
 ```elisp
 (add-hook 'portal-terminal-command-functions
@@ -322,8 +322,8 @@ ran in, once for each command, in the order they ended:
   output again, reports none, whatever its shell marks.
 - **Only while something listens.** Portal asks its terminals for commands
   only while the hook holds a function, for every terminal or, added with
-  `add-hook`'s LOCAL argument, in one terminal's buffer. One that ended
-  before is not reported later.
+  `add-hook`'s LOCAL argument, in the buffer of a terminal that is still
+  open. One that ended before is not reported later.
 - **The functions run from a process filter**, when Emacs next reads from
   the native module. They must not prompt, and a slow one holds up every
   native view. An error in one is shown as a message; later commands are

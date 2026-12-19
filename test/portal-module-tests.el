@@ -28,7 +28,7 @@
     (portal--terminal-cells 4 . 4) (portal--terminal-highlight 4 . 4)
     (portal--terminal-scroll 3 . 3) (portal--terminal-find 2 . 2)
     (portal--terminal-find-step 2 . 2)
-    (portal--terminal-command-events 1 . 1) (portal--terminal-commands 1 . 1)
+    (portal--terminal-command-events 1 . 1) (portal--terminal-commands 0 . 0)
     (portal--terminal-bindings 1 . 1)
     (portal--input 2 . 3) (portal--input-escape-key 2 . 2)
     (portal--input-double-escape 1 . 1))
@@ -352,29 +352,31 @@
   ;; The fake's Enter ends a command, as a shell's integration reports one:
   ;; status 0 after a millisecond, titled by the line.
   (let ((terminal (portal--open "terminal" '(:directory "/")))
-        (web (portal--open "web" nil)))
+        (other (portal--open "terminal" '(:directory "/"))))
     (unwind-protect
         (progn
           ;; Not asked for, none is kept.
           (should (portal--terminal-paste terminal "unheard" t))
-          (should-not (portal--terminal-commands terminal))
+          (should-not (portal--terminal-commands))
           (should (eq (portal--terminal-command-events t) t))
           (should (portal--terminal-paste terminal "make" t))
+          (should (portal--terminal-paste other "ls" t))
           (should (portal--terminal-paste terminal "cc \"é\".c" t))
-          (should (equal (portal--terminal-commands terminal)
-                         '((:exit 0 :nanoseconds 1000000 :title "make")
-                           (:exit 0 :nanoseconds 1000000 :title "cc \"é\".c"))))
-          (should-not (portal--terminal-commands terminal))
+          ;; Every terminal's, in the order they ended.
+          (should (equal (portal--terminal-commands)
+                         `((:target ,terminal :exit 0 :nanoseconds 1000000 :title "make")
+                           (:target ,other :exit 0 :nanoseconds 1000000 :title "ls")
+                           (:target ,terminal :exit 0 :nanoseconds 1000000
+                                    :title "cc \"é\".c"))))
+          (should-not (portal--terminal-commands))
           ;; No longer asked for, those that wait are gone.
           (should (portal--terminal-paste terminal "dropped" t))
           (should (eq (portal--terminal-command-events nil) t))
-          (should-not (portal--terminal-commands terminal))
-          (should-error (portal--terminal-commands web))
-          (should-error (portal--terminal-commands nil)))
+          (should-not (portal--terminal-commands))
+          (should-error (portal--terminal-commands terminal) :type 'wrong-number-of-arguments))
       (portal--terminal-command-events nil)
       (portal--close terminal)
-      (portal--close web))
-    (should-error (portal--terminal-commands terminal))))
+      (portal--close other))))
 
 (ert-deftest portal-module-optional-arguments ()
   (let ((terminal (portal--open "terminal" '(:directory "/"))))

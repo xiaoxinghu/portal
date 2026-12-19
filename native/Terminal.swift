@@ -429,8 +429,9 @@ private final class HostedTerminal: TerminalView, TerminalSurfaceTitleDelegate,
     /// the one it ended under: Ghostty reports the next prompt's in this
     /// same turn of the main thread, before Emacs runs. A fed terminal's
     /// output may be a replay, so its commands are not told (portal.h).
+    /// While no hook listens the core wants none, and none is prepared.
     func terminalDidFinishCommand(exitCode: Int?, durationNanos: UInt64) {
-        guard fed == nil, let session else { return }
+        guard fed == nil, Core.terminalCommandsWanted, let session else { return }
         Core.terminalCommand(session.target, status: exitCode, nanoseconds: durationNanos, title: terminalTitle)
     }
     func terminalDidChangeWorkingDirectory(_ path: String) {

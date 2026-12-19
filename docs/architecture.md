@@ -187,13 +187,17 @@ before Emacs runs. On macOS `HostedTerminal` hears of it as libghostty-spm's
 yet. The rest is the core's rule. It keeps a command only while Lisp
 listens, which `portal--terminal-command-events` turns on and off as
 `portal-terminal-command-functions` gains its first function and loses its
-last, so a terminal nobody follows queues nothing. It keeps none for a
-[fed terminal](#rex-connections), whose output may be a replay. Each kept
-command waits in the core, with one `command TARGET` record for it, until
-`portal--terminal-commands` hands that terminal's over, oldest first:
-unlike a title, a command is an event, so none replaces another. Closing a
-view drops what waits for it. [The terminal guide](terminals.md#when-a-command-ends)
-says what Lisp makes of them.
+last, so a terminal nobody follows queues nothing; the platform asks
+`portal_terminal_commands_wanted` first, and prepares nothing either. It
+keeps none for a [fed terminal](#rex-connections), whose output may be a
+replay. Each kept command waits in the core, with one `command TARGET`
+record for it: unlike a title, a command is an event, so none replaces
+another. On a record `portal--terminal-commands` hands over every command
+that waits, oldest first, whichever terminal each ended in, so those of
+several terminals reach Lisp in the order they ended, and a later record
+may find none left. Closing a view drops what waits for it.
+[The terminal guide](terminals.md#when-a-command-ends) says what Lisp makes
+of them.
 
 ## Web navigation and bridge
 
