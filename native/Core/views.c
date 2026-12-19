@@ -231,6 +231,8 @@ bool portal_views_close(portal_string target, portal_text *error)
     }
     if (view->fed)
         portal_rex_closed(target);
+    if (view->kind == PORTAL_TERMINAL)
+        portal_terminals_closed(target);
     portal_fed_free(view->fed);
     portal_web_closing((portal_string) {view->target, view->length}, view->web);
     portal_web_state_free(view->web);

@@ -334,6 +334,7 @@ STRINGS(terminal_engine, portal_terminal_engine(result, error))
 #endif
 STRINGS(terminal_find, portal_terminals_find(a[0], a[1], error))
 STRINGS(terminal_text, portal_terminals_text(a[0], result, error))
+STRINGS(terminal_commands, portal_terminals_commands(a[0], result, error))
 STRINGS(launcher_detach, portal_launcher_detach(error))
 STRINGS(launcher_prepare, portal_launcher_prepare(error))
 STRINGS(launcher_describe, portal_launcher_describe(result, error))
@@ -701,6 +702,12 @@ LISP_FUNCTION(Fterminal_opacity)
     return read_number(env, args[0], &opacity)
         ? done(env, portal_terminals_opacity(opacity, &error), &error)
         : NULL;
+}
+
+LISP_FUNCTION(Fterminal_command_events)
+{
+    portal_terminals_command_events(env->is_not_nil(env, args[0]));
+    return symbol(env, "t");
 }
 
 LISP_FUNCTION(Fterminal_grid)
@@ -1138,6 +1145,10 @@ static const struct export {
     {"portal--terminal-text", 1, 1, STRINGS_FUNCTION(terminal_text, RESULT_STRING),
      "Select all of TARGET's scrollback and return its text. Leaves the native selection "
      "active."},
+    {"portal--terminal-command-events", 1, 1, Fterminal_command_events, NULL,
+     "Keep each command that ends in a terminal for Emacs if LISTEN is non-nil; else keep none."},
+    {"portal--terminal-commands", 1, 1, STRINGS_FUNCTION(terminal_commands, RESULT_JSON),
+     "Return the commands that ended in terminal TARGET and wait, oldest first; they wait no longer."},
     {"portal--terminal-bindings", 1, 1, Fterminal_bindings, NULL,
      "Atomically replace runtime binding profiles from JSON."},
     {"portal--input-escape-key", 2, 2, Finput_escape_key, NULL,

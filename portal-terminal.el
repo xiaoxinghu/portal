@@ -21,6 +21,8 @@
 (declare-function portal--terminal-grid "portal-terminal" (target))
 (declare-function portal--terminal-cells "portal-terminal" (target columns first last))
 (declare-function portal--inspect "portal-view" (target))
+(declare-function portal--terminal-command-events "portal-terminal" (listen))
+(declare-function portal--terminal-commands "portal-terminal" (target))
 
 (defvar-local portal-terminal--last-buffer nil)
 (defvar-local portal-terminal--quick-root nil)
@@ -520,6 +522,106 @@ ordinary file commands, and `list-buffers-directory', for buffer lists."
 (setf (alist-get "terminal" portal-view-record-handlers nil nil #'equal)
       #'portal-terminal--changed)
 
+;; Commands that end.  Ghostty reports each command its shell's integration
+;; marks; the native module keeps them for Emacs only while a function is on
+;; the hook, so a terminal nobody follows costs nothing.
+
+(defvar portal-terminal-command-functions nil
+  "Abnormal hook run when a command ends in a terminal.
+Each function is called with one argument, a plist, in the buffer of the
+terminal the command ran in, once for each command, in the order they
+ended:
+
+`:exit'      the command's exit status, an integer from 0 to 255, or nil
+             if Ghostty reports none.  The Ghostty that Portal ships
+             always reports one: 0 when the shell gave no status, and 1
+             for a status outside 0 to 255.
+`:duration'  how long the command took, in seconds, a float, as Ghostty
+             timed it from its start to its end.
+`:title'     the terminal's title when the command ended, or nil if it
+             had none.  It is a title, not a command line: with
+             Ghostty's shell integration for zsh it is the first line
+             of the command, unless the program set a title of its own.
+
+Only a terminal whose shell runs Ghostty's shell integration reports
+commands: it marks where a command's output starts and where it ends
+\(OSC 133 C and D).  Ghostty loads it by itself into the shells it
+knows, zsh among them.  A prompt drawn again without a command reports
+nothing.  Nothing is reported for a Rex block, whose output can be
+replayed, nor on Linux yet.  The hook carries no output: read the
+terminal's text for that.
+
+Add functions with `add-hook', for every terminal or, with its LOCAL
+argument, in one terminal's buffer.  Portal asks the terminals for
+commands only while the hook holds a function, so one that ended before
+is not reported.  The functions run from a process filter, when Emacs
+next reads from the native module: they must not prompt, and a slow one
+delays every native view.  An error in one is shown as a message, and
+later commands are still reported.")
+
+(defvar portal-terminal--command-listening nil
+  "Whether the native module was last told to keep commands that end.")
+
+(defun portal-terminal--hook-functions-p (value)
+  "Return non-nil if VALUE, the value of a hook, holds a function."
+  (if (and (listp value) (not (functionp value)))
+      (cl-some (lambda (function) (not (eq function t))) value)
+    t))
+
+(defun portal-terminal--command-sync (&optional change)
+  "Have the native module keep commands that end only while a function wants them.
+That is while `portal-terminal-command-functions' holds a function, by
+default or in a terminal's buffer.  CHANGE is (WHERE . VALUE) for a value
+the hook is about to take: its default for a nil WHERE, or its value in
+the buffer WHERE."
+  (let ((listen
+         (and (or (portal-terminal--hook-functions-p
+                   (if (and change (null (car change)))
+                       (cdr change)
+                     (and (default-boundp 'portal-terminal-command-functions)
+                          (default-value 'portal-terminal-command-functions))))
+                  (cl-some
+                   (lambda (buffer)
+                     (portal-terminal--hook-functions-p
+                      (if (and change (eq buffer (car change)))
+                          (cdr change)
+                        (and (local-variable-p 'portal-terminal-command-functions buffer)
+                             (buffer-local-value 'portal-terminal-command-functions buffer)))))
+                   (portal-view-buffers 'terminal)))
+              t)))
+    (when (and (fboundp 'portal--terminal-command-events)
+               (not (eq listen portal-terminal--command-listening)))
+      (portal--terminal-command-events listen)
+      (setq portal-terminal--command-listening listen))))
+
+(defun portal-terminal--command-functions-changed (_symbol value operation where)
+  "Follow `portal-terminal-command-functions' taking VALUE in WHERE on OPERATION."
+  (unless (eq operation 'defvaralias)
+    (portal-terminal--command-sync
+     (cons where (and (not (eq operation 'makunbound)) value)))))
+(add-variable-watcher 'portal-terminal-command-functions
+                      #'portal-terminal--command-functions-changed)
+
+(defun portal-terminal--commands (target)
+  "Run `portal-terminal-command-functions' for each command that ended in TARGET.
+On the native module's `command' record, in the terminal's buffer."
+  (let ((buffer (current-buffer)))
+    (dolist (command (portal--terminal-commands target))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (let ((title (plist-get command :title)))
+            (with-demoted-errors "Portal terminal command: %S"
+              (run-hook-with-args
+               'portal-terminal-command-functions
+               (list :exit (plist-get command :exit)
+                     :duration (/ (plist-get command :nanoseconds) 1e9)
+                     :title (and (stringp title) (not (string-empty-p title)) title)))))))))
+  ;; A buffer killed with a function of its own on the hook told nobody.
+  (portal-terminal--command-sync))
+
+(setf (alist-get "command" portal-view-record-handlers nil nil #'equal)
+      #'portal-terminal--commands)
+
 (defun portal-terminal--project-names (roots)
   "Return an alist from each of ROOTS to a short name that tells it apart.
 A root's name is its last directory component, extended with parent
@@ -635,6 +737,9 @@ QUICK-ROOT, or to the project of `default-directory', where it starts."
                                              :points portal-terminal--points
                                              :quick (and quick-root t)))))
             (add-hook 'window-state-change-functions #'portal-terminal--resize-shown 90)
+            ;; The module may have loaded since the hook took its functions,
+            ;; and this buffer may hold one of its own from its mode's hook.
+            (portal-terminal--command-sync)
             (portal-terminal-focus))
           (setq ready t))
       (unless ready

@@ -680,6 +680,21 @@ void portal_hotkey_released(uint64_t hotkey);
    program that retitles itself constantly never floods the pipe.  The core
    ignores a call for a target that names no open terminal. */
 void portal_terminal_changed(portal_string target);
+/* A command ended in TARGET's terminal: one its shell's integration marked
+   from where its output starts to where it ends (OSC 133 C, then D), as the
+   engine reports it.  STATUS is the exit status the engine gives for it, or
+   negative when it gives none; NANOSECONDS is how long the engine timed it;
+   TITLE is the terminal's title at this moment, "" when none was set,
+   taken before whatever sets the next one, as the next prompt does.  Call
+   it once for each such command, in the order they ended, and never for a
+   fed terminal, whose output may be a replay of commands that ended long
+   ago.  While Lisp has asked for them (terminals.h) the core keeps each
+   for Emacs and tells it with a "command TARGET" record; otherwise it
+   keeps nothing.  The core ignores a call for a target that names no open
+   terminal, and one for a fed terminal.  Only the macOS backend calls it
+   so far. */
+void portal_terminal_command(portal_string target, int status, uint64_t nanoseconds,
+                             portal_string title);
 /* TARGET, a fed terminal, would write LENGTH BYTES, any bytes, to its
    program: keys it encoded, a mouse report, a paste or a report of its
    own, as one write.  Writes reach the core in the order the terminal made

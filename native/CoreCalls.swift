@@ -190,6 +190,14 @@ enum Core {
         borrow(target) { portal_terminal_changed($0) }
     }
 
+    /// A command ended in TARGET's terminal with STATUS, nil when Ghostty
+    /// gives none, after NANOSECONDS, while its title was TITLE.
+    static func terminalCommand(_ target: String, status: Int?, nanoseconds: UInt64, title: String) {
+        borrowing([target, title]) {
+            portal_terminal_command($0[0], Int32(clamping: status ?? -1), nanoseconds, $0[1])
+        }
+    }
+
     /// TARGET, a fed terminal, would write BYTES to its program.
     static func terminalInput(_ target: String, _ bytes: Data) {
         borrow(target) { target in

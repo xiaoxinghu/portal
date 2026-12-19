@@ -200,7 +200,7 @@ private final class HostedTerminal: TerminalView, TerminalSurfaceTitleDelegate,
     TerminalSurfacePwdDelegate, TerminalSurfaceGridResizeDelegate, TerminalSurfaceLifecycleDelegate,
     TerminalSurfaceCloseDelegate, TerminalSurfaceOpenURLDelegate, TerminalSurfaceProgressReportDelegate,
     TerminalSurfaceMouseShapeDelegate, TerminalSurfaceScrollbarDelegate,
-    TerminalSurfaceSearchDelegate, NativeSurface {
+    TerminalSurfaceSearchDelegate, TerminalSurfaceCommandFinishedDelegate, NativeSurface {
     var nativeView: NSView { pane ?? self }
     var input: NativeInput? { session?.input }
     weak var session: TerminalSession?
@@ -424,6 +424,14 @@ private final class HostedTerminal: TerminalView, TerminalSurfaceTitleDelegate,
         terminalTitle = title
         refreshProgram()
         session?.changed()
+    }
+    /// A command that the shell's integration marked has ended. The title is
+    /// the one it ended under: Ghostty reports the next prompt's in this
+    /// same turn of the main thread, before Emacs runs. A fed terminal's
+    /// output may be a replay, so its commands are not told (portal.h).
+    func terminalDidFinishCommand(exitCode: Int?, durationNanos: UInt64) {
+        guard fed == nil, let session else { return }
+        Core.terminalCommand(session.target, status: exitCode, nanoseconds: durationNanos, title: terminalTitle)
     }
     func terminalDidChangeWorkingDirectory(_ path: String) {
         guard fed == nil, path != workingDirectory else { return }

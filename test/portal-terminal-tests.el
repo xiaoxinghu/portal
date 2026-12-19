@@ -596,6 +596,138 @@ Restore the frame's appearance and `portal-terminal-theme' after."
               (should-not (plist-get (portal-terminal-metadata) :exited))))
         (delete-directory directory t)))))
 
+;; Commands that end.  Each test starts zsh on startup files of its own,
+;; never yours: with Ghostty's shell integration loaded by its .zshrc, the
+;; way Ghostty documents for a shell it did not start itself, or without.
+
+(defmacro portal-terminal-test--command-shell (integration &rest body)
+  "Run BODY in the buffer of a terminal on a disposable zsh.
+With INTEGRATION non-nil, the shell loads Ghostty's shell integration.
+BODY runs with `portal-terminal-test--target' bound to the terminal, once
+its first prompt is drawn."
+  (declare (indent 1))
+  `(progn
+     (skip-unless (eq window-system 'ns))
+     (let ((directory (file-truename (make-temp-file "portal-commands-" t))))
+       (save-window-excursion
+         (unwind-protect
+             (progn
+               (write-region
+                (concat "unset HISTFILE\nPS1='PORTAL-READY %# '\n"
+                        (if ,integration
+                            "source \"$GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration\"\n"
+                          ""))
+                nil (expand-file-name ".zshrc" directory) nil 'silent)
+               (delete-other-windows)
+               (select-frame-set-input-focus (selected-frame))
+               (sit-for 0.1)
+               (let ((default-directory (file-name-as-directory directory)))
+                 (portal-terminal--new
+                  nil (format "/usr/bin/env ZDOTDIR=%s /bin/zsh -i"
+                              (shell-quote-argument directory))))
+               (let ((portal-terminal-test--target (portal-view-target)))
+                 (portal-terminal-test--wait
+                  (lambda () (string-search "PORTAL-READY" (portal-terminal-test--text))))
+                 ,@body))
+           (portal-terminal-close-all)
+           (delete-directory directory t))))))
+
+(defun portal-terminal-test--settle ()
+  "Let reports that are on their way arrive."
+  (let ((deadline (+ (float-time) 0.5)))
+    (while (< (float-time) deadline)
+      (accept-process-output nil 0.02))))
+
+(ert-deftest portal-terminal-command-functions-follow-a-real-shell ()
+  :tags '(:gui)
+  (portal-terminal-test--command-shell t
+    (let* ((buffer (current-buffer))
+           (calls nil)
+           (record (lambda (command) (push (cons (current-buffer) command) calls)))
+           (ended (lambda (count)
+                    (portal-terminal-test--wait (lambda () (>= (length calls) count)))
+                    (portal-terminal-test--settle)
+                    (should (= (length calls) count))
+                    (reverse calls))))
+      (unwind-protect
+          (progn
+            (add-hook 'portal-terminal-command-functions record)
+            ;; A prompt drawn again without a command reports nothing.
+            (portal-terminal-test--paste " " t)
+            (portal-terminal-test--paste " " t)
+            ;; Two fast commands, the second typed before the first ended,
+            ;; give two calls, in order, in the terminal's buffer, each with
+            ;; its title: the command.
+            (portal-terminal-test--paste ": one" t)
+            (portal-terminal-test--paste ": two" t)
+            (let ((both (funcall ended 2)))
+              (should (equal (mapcar #'car both) (list buffer buffer)))
+              (should (equal (mapcar (lambda (call) (plist-get (cdr call) :title)) both)
+                             '(": one" ": two")))
+              (should (equal (mapcar (lambda (call) (plist-get (cdr call) :exit)) both) '(0 0)))
+              (dolist (call both)
+                (should (floatp (plist-get (cdr call) :duration)))
+                (should (<= 0 (plist-get (cdr call) :duration) 5))))
+            ;; A failing command gives its status, and a slow one its time.
+            (portal-terminal-test--paste "sh -c 'sleep 0.5; exit 3'" t)
+            (let ((failed (cdr (nth 2 (funcall ended 3)))))
+              (should (equal (plist-get failed :exit) 3))
+              (should (equal (plist-get failed :title) "sh -c 'sleep 0.5; exit 3'"))
+              (should (< 0.4 (plist-get failed :duration) 5)))
+            ;; A full-screen program gives one call, when it exits, and none
+            ;; while it runs.  It sets no title, so the command is still it.
+            (portal-terminal-test--paste "/usr/bin/vim -u NONE -c 'sleep 3' -c q" t)
+            (portal-terminal-test--wait
+             (lambda () (string-suffix-p "/vim" (or (plist-get (portal-terminal-metadata buffer)
+                                                               :program)
+                                                    ""))))
+            (should (= (length calls) 3))
+            (let ((editor (cdr (nth 3 (funcall ended 4)))))
+              (should (equal (plist-get editor :exit) 0))
+              (should (equal (plist-get editor :title) "/usr/bin/vim -u NONE -c 'sleep 3' -c q")))
+            ;; A program that sets a title of its own ends under that one,
+            ;; not the next prompt's, which Emacs already has by now.
+            (portal-terminal-test--paste "printf '\\033]2;PORTAL own title\\007'" t)
+            (let ((titled (cdr (nth 4 (funcall ended 5)))))
+              (should (equal (plist-get titled :title) "PORTAL own title"))
+              (should-not (equal (plist-get (portal-terminal-metadata buffer) :title)
+                                 "PORTAL own title")))
+            ;; What Ghostty makes of a status it cannot hold: 1 for one out
+            ;; of range, and 0 for none.  Each of these marks its own end,
+            ;; so the shell's mark after it finds no command and is not told.
+            (portal-terminal-test--paste "printf '\\033]133;D;300\\007'" t)
+            (should (equal (plist-get (cdr (nth 5 (funcall ended 6))) :exit) 1))
+            (portal-terminal-test--paste "printf '\\033]133;D\\007'; false" t)
+            (should (equal (plist-get (cdr (nth 6 (funcall ended 7))) :exit) 0))
+            ;; With nothing on the hook Portal keeps nothing: a command that
+            ;; ended meanwhile is not reported later.
+            (remove-hook 'portal-terminal-command-functions record)
+            (portal-terminal-test--paste "echo PORTAL-$((6*7))" t)
+            (portal-terminal-test--wait
+             (lambda () (string-search "PORTAL-42" (portal-terminal-test--text))))
+            (portal-terminal-test--settle)
+            (add-hook 'portal-terminal-command-functions record)
+            (portal-terminal-test--paste ": heard" t)
+            (should (equal (plist-get (cdr (nth 7 (funcall ended 8))) :title) ": heard")))
+        (remove-hook 'portal-terminal-command-functions record)))))
+
+(ert-deftest portal-terminal-command-functions-need-shell-integration ()
+  :tags '(:gui)
+  (portal-terminal-test--command-shell nil
+    (let* ((calls nil)
+           (record (lambda (command) (push command calls))))
+      (unwind-protect
+          (progn
+            (add-hook 'portal-terminal-command-functions record)
+            (portal-terminal-test--paste ": unmarked" t)
+            (portal-terminal-test--paste "sh -c 'exit 3'" t)
+            (portal-terminal-test--paste "echo PORTAL-$((6*7))" t)
+            (portal-terminal-test--wait
+             (lambda () (string-search "PORTAL-42" (portal-terminal-test--text))))
+            (portal-terminal-test--settle)
+            (should-not calls))
+        (remove-hook 'portal-terminal-command-functions record)))))
+
 (ert-deftest portal-terminal-native-keys-clipboard-and-focus ()
   :tags '(:gui)
   (skip-unless (fboundp 'portal-test-native-key))

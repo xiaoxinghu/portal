@@ -388,6 +388,35 @@ module does."
                              :points (portal-fake-native--points points))
            portal-fake-native--views)
   t)
+(defvar portal-fake-native-command-events nil
+  "Whether Emacs asked for the commands that end, as the native module holds it.")
+(defun portal--terminal-command-events (listen)
+  "Keep the commands that end from now on if LISTEN, else drop those that wait."
+  (portal-fake-native--call 'portal--terminal-command-events listen)
+  (setq portal-fake-native-command-events (and listen t))
+  (unless listen
+    (maphash (lambda (target view)
+               (puthash target (plist-put view :commands nil) portal-fake-native--views))
+             portal-fake-native--views))
+  t)
+(defun portal--terminal-commands (target)
+  "Return the commands that ended in TARGET and wait, oldest first; they wait no longer."
+  (unless (string-prefix-p "terminal:" target) (error "No Portal view %s" target))
+  (let ((view (portal-fake-native--view target)))
+    (prog1 (plist-get view :commands)
+      (puthash target (plist-put view :commands nil) portal-fake-native--views))))
+(defun portal-fake-native-command (target &rest command)
+  "Have COMMAND end in terminal TARGET, and send its `command' record.
+COMMAND is a plist as the native module gives one: :nanoseconds and
+:title, and :exit when the shell reported a status.  As the native module
+does, keep it only while Emacs asked for commands, and send nothing
+otherwise."
+  (when portal-fake-native-command-events
+    (let ((view (portal-fake-native--view target)))
+      (puthash target
+               (plist-put view :commands (append (plist-get view :commands) (list command)))
+               portal-fake-native--views))
+    (portal-fake-native-send (format "command %s\n" target))))
 (defun portal--web-appearance (appearance)
   (portal-fake-native--call 'portal--web-appearance appearance)
   t)

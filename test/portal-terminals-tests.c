@@ -2,7 +2,8 @@
 /* The core's terminal rules, native/Core/terminals.c, with the fake
    platform: option checks before creation, the theme catalog and applying a
    theme to every terminal, an opacity to every terminal, a text size to one, paste and Enter, reading
-   text, what a terminal describes, and the records that announce its changes.  The fake counts the
+   text, what a terminal describes, the records that announce its changes, and the commands
+   that ended, kept while Lisp listens.  The fake counts the
    primitives the core calls, and any call naming a destroyed view or a view
    of the wrong kind.  Records go to a real pipe, which the tests read as
    Emacs would. */
@@ -590,6 +591,104 @@ static void test_changes_announce_once_until_inspected(void)
     CHECK(!portal_fake_calls().misused);
 }
 
+/* Whether TARGET's waiting commands are exactly EXPECTED, a JSON array;
+   they wait no longer. */
+static bool commands_are(const char *target, const char *expected)
+{
+    portal_text json = {0}, error = {0};
+    bool same = portal_terminals_commands(text(target), &json, &error)
+        && !strcmp(json.data, expected);
+    if (!same)
+        fprintf(stderr, "Expected commands %s, got %s\n", expected,
+                json.data ? json.data : error.data ? error.data : "nothing");
+    free(json.data);
+    free(error.data);
+    return same;
+}
+
+static void test_commands_wait_for_emacs_while_it_listens(void)
+{
+    portal_text error = {0};
+    const portal_option fed_option[] = {flag_option("fed", true)};
+    char *terminal = open_in("/"), *other = open_in("/");
+    char *fed = open_terminal(fed_option, 1, &error);
+    char *web = open_view("web", &error, NULL);
+    CHECK(fed != NULL);
+    char record[64], record_other[64], expected[256];
+    snprintf(record, sizeof record, "command %s\n", terminal);
+    snprintf(record_other, sizeof record_other, "command %s\n", other);
+    CHECK(sent(""));
+    /* Nobody listens at first: nothing is kept and nothing is sent. */
+    portal_terminal_command(text(terminal), 0, 1, text("make"));
+    CHECK(sent(""));
+    CHECK(commands_are(terminal, "[]"));
+    /* Listening, each command that ends waits with its own record, and
+       what Emacs receives is in the order they ended.  A status the engine
+       did not give is left out, and a title may hold anything. */
+    portal_terminals_command_events(true);
+    portal_terminal_command(text(terminal), 0, 1500000000, text("make"));
+    portal_terminal_command(text(other), 3, 20, text("cc count.c"));
+    portal_terminal_command(text(terminal), -1, 0, text("a \"b\" \\ \xc3\xa9\n"));
+    portal_terminal_command(text(terminal), 255, UINT64_MAX, text(""));
+    snprintf(expected, sizeof expected, "%s%s%s%s", record, record_other, record, record);
+    CHECK(sent(expected));
+    CHECK(commands_are(terminal,
+                       "[{\"exit\":0,\"nanoseconds\":1500000000,\"title\":\"make\"},"
+                       "{\"nanoseconds\":0,\"title\":\"a \\\"b\\\" \\\\ \xc3\xa9\\u000a\"},"
+                       "{\"exit\":255,\"nanoseconds\":18446744073709551615,\"title\":\"\"}]"));
+    /* Received once: a later record's reader finds none.  The other
+       terminal's still wait. */
+    CHECK(commands_are(terminal, "[]"));
+    CHECK(commands_are(other, "[{\"exit\":3,\"nanoseconds\":20,\"title\":\"cc count.c\"}]"));
+    /* Receiving leaves a terminal's change record alone. */
+    portal_terminal_changed(text(terminal));
+    portal_terminal_command(text(terminal), 0, 1, text("ls"));
+    portal_terminal_changed(text(terminal));
+    snprintf(expected, sizeof expected, "terminal %s\n%s", terminal, record);
+    CHECK(sent(expected));
+    CHECK(commands_are(terminal, "[{\"exit\":0,\"nanoseconds\":1,\"title\":\"ls\"}]"));
+    portal_terminal_changed(text(terminal));
+    CHECK(sent(""));
+    /* A fed terminal's output may be a replay: none of its commands is
+       kept.  Nor is one for a web view or a target that names no view. */
+    char *closed = strdup(other);
+    portal_terminal_command(text(other), 0, 1, text("left behind"));
+    CHECK(sent(record_other));
+    close_view(other);
+    const char *silent[] = {fed, web, closed, "terminal:0", "", "terminal"};
+    for (size_t i = 0; i < sizeof silent / sizeof *silent; i++)
+        portal_terminal_command(text(silent[i]), 0, 1, text("replayed"));
+    CHECK(sent(""));
+    CHECK(commands_are(fed, "[]"));
+    /* What waited for a closed terminal is gone with it, and only a
+       terminal has commands. */
+    CHECK(!portal_terminals_commands(text(closed), &(portal_text) {0}, &error));
+    snprintf(expected, sizeof expected, "No Portal view %s", closed);
+    CHECK(says(&error, expected));
+    CHECK(!portal_terminals_commands(text(web), &(portal_text) {0}, &error));
+    snprintf(expected, sizeof expected, "No Portal view %s", web);
+    CHECK(says(&error, expected));
+    free(closed);
+    /* Once Lisp stops listening, those that wait are dropped, and later
+       ones are not kept, until it listens again. */
+    portal_terminal_command(text(terminal), 0, 1, text("waiting"));
+    CHECK(sent(record));
+    portal_terminals_command_events(false);
+    CHECK(commands_are(terminal, "[]"));
+    portal_terminal_command(text(terminal), 0, 1, text("unheard"));
+    CHECK(sent(""));
+    portal_terminals_command_events(true);
+    CHECK(commands_are(terminal, "[]"));
+    portal_terminal_command(text(terminal), 1, 2, text("heard"));
+    CHECK(sent(record));
+    CHECK(commands_are(terminal, "[{\"exit\":1,\"nanoseconds\":2,\"title\":\"heard\"}]"));
+    portal_terminals_command_events(false);
+    close_view(terminal);
+    close_view(fed);
+    close_view(web);
+    CHECK(!portal_fake_calls().misused);
+}
+
 int main(void)
 {
     int fds[2];
@@ -609,6 +708,7 @@ int main(void)
     test_targets_must_name_open_terminals();
     test_a_terminal_describes_itself();
     test_changes_announce_once_until_inspected();
+    test_commands_wait_for_emacs_while_it_listens();
     CHECK(!portal_fake_calls().misused);
     portal_channel_connect(-1);
     close(records);

@@ -178,6 +178,23 @@ Ghostty immediately reports exit as a surface-close request because Portal disab
 `wait-after-command` and counts no exit as a failed launch. Portal retains the
 view; the first post-exit key returns the keyboard to Emacs.
 
+A command that ends is the platform's to report as well, with
+`portal_terminal_command`: the status and the time the engine gives for it,
+and the terminal's title at that moment. The platform takes the title then,
+since Ghostty reports the next prompt's in the same turn of the main thread,
+before Emacs runs. On macOS `HostedTerminal` hears of it as libghostty-spm's
+`TerminalSurfaceCommandFinishedDelegate`; the Linux backend does not call it
+yet. The rest is the core's rule. It keeps a command only while Lisp
+listens, which `portal--terminal-command-events` turns on and off as
+`portal-terminal-command-functions` gains its first function and loses its
+last, so a terminal nobody follows queues nothing. It keeps none for a
+[fed terminal](#rex-connections), whose output may be a replay. Each kept
+command waits in the core, with one `command TARGET` record for it, until
+`portal--terminal-commands` hands that terminal's over, oldest first:
+unlike a title, a command is an event, so none replaces another. Closing a
+view drops what waits for it. [The terminal guide](terminals.md#when-a-command-ends)
+says what Lisp makes of them.
+
 ## Web navigation and bridge
 
 The core owns web rules in `native/Core/web.c`
