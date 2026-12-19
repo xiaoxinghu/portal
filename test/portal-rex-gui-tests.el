@@ -1007,6 +1007,26 @@ Return its grid as (COLUMNS ROWS)."
                         "com.superlogical.terminal.format"))
                (portal-fake-rex-reports server)))
 
+(ert-deftest portal-rex-gui-a-blocks-last-rows-are-read ()
+  :tags '(:gui)
+  (portal-fake-rex-with (server)
+    (portal-fake-rex-command server :screen '(:block:fake-1 "\e[H\e[2Jpainted one\r\npainted two\r\n"))
+    (portal-rex-gui-tests--showing server
+      (let ((block (current-buffer))
+            (reads (lambda (rows text &optional buffer)
+                     (portal-rex-gui-tests--wait
+                      (lambda () (equal (portal-terminal-tail rows buffer) text))))))
+        (portal-fake-rex-take server :stream)
+        (funcall reads 5 "painted one\npainted two")
+        (portal-fake-rex-command server :output "block:fake-1" :data "streamed three\r\n")
+        (funcall reads 2 "painted two\nstreamed three")
+        ;; Hidden, its screen is fed still, and read as it is by now.
+        (switch-to-buffer (get-buffer-create "*scratch*"))
+        (redisplay t)
+        (should-not (plist-get (portal--inspect target) :visible))
+        (portal-fake-rex-command server :output "block:fake-1" :data "hidden four\r\n")
+        (funcall reads 2 "streamed three\nhidden four" block)))))
+
 (ert-deftest portal-rex-gui-a-stream-that-drops-resumes ()
   :tags '(:gui)
   (portal-fake-rex-with (server)
