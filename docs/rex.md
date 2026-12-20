@@ -758,6 +758,12 @@ moment Emacs connects:
 | Embark's terminal actions | Select, rename, set the project and kill as above; Dired and copying the directory need the block's directory, known once the server has said it, shown or not; "another shell" starts one of Portal's own terminals there. |
 | `portal-terminal-toggle`, the quick terminal | Never a block's buffer: a project's quick terminal is always one of Portal's own. Toggled from a block's buffer, it goes by the project being edited, as from any other. |
 
+A block reports no command that ends: [`portal-terminal-command-functions`](terminals.md#when-a-command-ends)
+runs only for Portal's own terminals. A block's screen is drawn from what
+its server sends, and the server sends output again, to a view that opens
+and to a stream made anew: marks in it could report commands that ended long
+ago.
+
 ## Restore the arrangement
 
 Rex keeps the programs, and Emacs keeps the arrangement: which block each

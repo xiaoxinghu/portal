@@ -190,6 +190,18 @@ enum Core {
         borrow(target) { portal_terminal_changed($0) }
     }
 
+    /// Whether the core keeps commands that end, which it does only while
+    /// Lisp listens. While it does not, nothing need be prepared for one.
+    static var terminalCommandsWanted: Bool { portal_terminal_commands_wanted() }
+
+    /// A command ended in TARGET's terminal with STATUS, nil when Ghostty
+    /// gives none, after NANOSECONDS, while its title was TITLE.
+    static func terminalCommand(_ target: String, status: Int?, nanoseconds: UInt64, title: String) {
+        borrowing([target, title]) {
+            portal_terminal_command($0[0], Int32(clamping: status ?? -1), nanoseconds, $0[1])
+        }
+    }
+
     /// TARGET, a fed terminal, would write BYTES to its program.
     static func terminalInput(_ target: String, _ bytes: Data) {
         borrow(target) { target in

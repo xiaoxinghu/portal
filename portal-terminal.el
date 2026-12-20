@@ -21,6 +21,8 @@
 (declare-function portal--terminal-grid "portal-terminal" (target))
 (declare-function portal--terminal-cells "portal-terminal" (target columns first last))
 (declare-function portal--inspect "portal-view" (target))
+(declare-function portal--terminal-command-events "portal-terminal" (target listen))
+(declare-function portal--terminal-commands "portal-terminal" ())
 
 (defvar-local portal-terminal--last-buffer nil)
 (defvar-local portal-terminal--quick-root nil)
@@ -519,6 +521,180 @@ ordinary file commands, and `list-buffers-directory', for buffer lists."
 
 (setf (alist-get "terminal" portal-view-record-handlers nil nil #'equal)
       #'portal-terminal--changed)
+
+;; Commands that end.  Ghostty reports each command its shell's integration
+;; marks; the native module keeps them for Emacs only while a function is on
+;; the hook, so a terminal nobody follows costs nothing.
+
+(defvar portal-terminal-command-functions nil
+  "Abnormal hook run when a command ends in a terminal.
+Each function is called with one argument, a plist, in the buffer of the
+terminal the command ran in, once for each command, in the order they
+ended:
+
+`:exit'      the command's exit status, an integer from 0 to 255, or nil
+             if Ghostty reports none.  The Ghostty that Portal ships
+             always reports one: 0 when the shell gave no status, and 1
+             for a status outside 0 to 255.
+`:duration'  how long the command took, in seconds, a float, as Ghostty
+             timed it from its start to its end.
+`:title'     the terminal's title when the command ended, or nil if it
+             had none.  It is a title, not a command line: with
+             Ghostty's shell integration for zsh it is the first line
+             of the command, unless the program set a title of its own.
+
+Only a terminal whose shell runs Ghostty's shell integration reports
+commands: it marks where a command's output starts and where it ends
+\(OSC 133 C and D).  Ghostty loads it by itself into the shells it
+knows, zsh among them.  A prompt drawn again without a command reports
+nothing.  Nothing is reported for a Rex block, whose output can be
+replayed, nor on Linux yet.  The hook carries no output: read the
+terminal's text for that.
+
+Add functions with `add-hook', for every terminal or, with its LOCAL
+argument, in one terminal's buffer.  Portal asks a terminal for its
+commands only while a function would hear of them, one for every
+terminal or one of that terminal's buffer: a command that ended in a
+terminal nobody listened to is never reported, whoever listens later.
+The functions run from a timer, once Emacs has read from the native
+module, so they may prompt or wait for process output; a command that
+ends meanwhile waits its turn.  An error in one is shown as a message:
+the other functions still hear of that command, and of later ones.")
+
+(defvar-local portal-terminal--command-heard nil
+  "The target whose commands the native module was told to keep for this buffer.
+It is, while a function of `portal-terminal-command-functions' would run
+for a command that ends in the buffer's terminal; nil otherwise.")
+(defvar portal-terminal--command-queue nil
+  "Commands taken from the native module and not yet run, oldest first.")
+(defvar portal-terminal--command-tail nil
+  "The last cons of `portal-terminal--command-queue' while it is not empty.")
+(defvar portal-terminal--command-state nil
+  "How the run of `portal-terminal-command-functions' stands.
+nil, `scheduled' once a timer is to run them, or `running'.")
+
+(defun portal-terminal--hook-functions-p (value)
+  "Return t if VALUE, the value of a hook, holds a function."
+  (and (if (and (listp value) (not (functionp value)))
+           (cl-some (lambda (function) (not (eq function t))) value)
+         t)
+       t))
+
+(defun portal-terminal--command-wanted-p (local value default)
+  "Return t if a hook function would run where the hook's value is VALUE.
+VALUE is a buffer's own value if LOCAL, and counts only then; DEFAULT is
+the default value, whose functions run too unless VALUE leaves out t."
+  (if local
+      (or (portal-terminal--hook-functions-p value)
+          (and (listp value) (not (functionp value)) (memq t value)
+               (portal-terminal--hook-functions-p default)))
+    (portal-terminal--hook-functions-p default)))
+
+(defun portal-terminal--command-sync (&optional change)
+  "Have the native module keep the commands some function wants, no others.
+Those of each terminal for which a function of
+`portal-terminal-command-functions' would run: one of its buffer's own
+value, or one of the default value unless the buffer's own leaves out t.
+The module keeps a command only if it was asked for its terminal's when
+the command ended, so a function added later never hears of one that
+ended in a terminal nobody listened to.  CHANGE is (WHERE BOUND VALUE)
+for a change the hook is about to see: its default for a nil WHERE, or
+its value in the buffer WHERE, becomes VALUE if BOUND and is no more
+otherwise."
+  (when (fboundp 'portal--terminal-command-events)
+    (let ((default (if (and change (null (car change)))
+                       (and (nth 1 change) (nth 2 change))
+                     (and (default-boundp 'portal-terminal-command-functions)
+                          (default-value 'portal-terminal-command-functions)))))
+      (dolist (buffer (portal-view-buffers 'terminal))
+        (let* ((target (buffer-local-value 'portal-view--target buffer))
+               (changing (and change (eq buffer (car change))))
+               (local (if changing
+                          (nth 1 change)
+                        (local-variable-p 'portal-terminal-command-functions buffer)))
+               (value (cond (changing (nth 2 change))
+                            (local (buffer-local-value 'portal-terminal-command-functions
+                                                       buffer))))
+               (heard (and (portal-terminal--command-wanted-p local value default) target)))
+          (unless (equal heard (buffer-local-value 'portal-terminal--command-heard buffer))
+            ;; This runs where the hook is set: a failure must not stop that.
+            (with-demoted-errors "Portal terminal commands: %S"
+              (portal--terminal-command-events target (and heard t))
+              (with-current-buffer buffer
+                (setq portal-terminal--command-heard heard)))))))))
+
+(defun portal-terminal--command-functions-changed (_symbol value operation where)
+  "Follow `portal-terminal-command-functions' taking VALUE in WHERE on OPERATION."
+  (unless (eq operation 'defvaralias)
+    (portal-terminal--command-sync (list where (not (eq operation 'makunbound)) value))))
+(add-variable-watcher 'portal-terminal-command-functions
+                      #'portal-terminal--command-functions-changed)
+
+(defun portal-terminal--commands (&rest _)
+  "Take the commands that ended, and have a timer run their functions.
+On the native module's `command' record.  Every command that waits is
+taken, whichever terminal it ended in, so that the functions hear those
+of several terminals in the order they ended.  This is a process filter,
+which only queues: `portal-terminal--run-commands' runs the functions
+once it has returned."
+  (when-let* ((taken (portal--terminal-commands)))
+    ;; At the queue's end, without walking a long queue for every record.
+    (if portal-terminal--command-queue
+        (setcdr portal-terminal--command-tail taken)
+      (setq portal-terminal--command-queue taken))
+    (setq portal-terminal--command-tail (last taken)))
+  (when (and portal-terminal--command-queue (null portal-terminal--command-state))
+    (setq portal-terminal--command-state 'scheduled)
+    (run-at-time 0 nil #'portal-terminal--run-commands)))
+
+(defun portal-terminal--run-commands ()
+  "Run `portal-terminal-command-functions' for each command taken, oldest first.
+Each function in the command's terminal's buffer, whatever buffer the one
+before it left current, and none once that buffer is dead.  One command
+at a time: commands taken while a function waits, as for process output,
+wait behind those taken before, and are run by this call too.  An error
+in a function is only reported, after the debugger if `debug-on-error'
+asks for it, so that the other functions and the later commands are run."
+  (setq portal-terminal--command-state 'running)
+  (unwind-protect
+      (while portal-terminal--command-queue
+        (let ((command (pop portal-terminal--command-queue)))
+          ;; The terminal may have closed since, as by an earlier function.
+          (when-let* ((buffer (portal-view--target-buffer (plist-get command :target))))
+            (let* ((title (plist-get command :title))
+                   (ended (list :exit (plist-get command :exit)
+                                :duration (/ (plist-get command :nanoseconds) 1e9)
+                                :title (and (stringp title) (not (string-empty-p title))
+                                            title))))
+              ;; The hook's value is the buffer's; so is each call.
+              (with-current-buffer buffer
+                (run-hook-wrapped
+                 'portal-terminal-command-functions
+                 (lambda (function)
+                   (when (buffer-live-p buffer)
+                     (with-current-buffer buffer
+                       (with-demoted-errors "Portal terminal command: %S"
+                         (funcall function ended))))
+                   nil)))))))
+    (setq portal-terminal--command-state nil)
+    ;; Left by a function that exited some other way: a later run has them.
+    (when portal-terminal--command-queue
+      (setq portal-terminal--command-state 'scheduled)
+      (run-at-time 0 nil #'portal-terminal--run-commands))))
+
+(setf (alist-get "command" portal-view-record-handlers nil nil #'equal)
+      #'portal-terminal--commands)
+
+;; A view that opens is a terminal to listen to or not, however it was
+;; opened: the hook may hold a function already, for every terminal or, from
+;; its mode's hook, for this buffer, and the module may have loaded since.
+(add-hook 'portal-view-open-hook #'portal-terminal--command-sync)
+
+(defun portal-terminal--command-closed ()
+  "Forget that the native module kept commands for the current buffer.
+On `portal-view-close-hook': the module stops by itself when a view closes."
+  (setq portal-terminal--command-heard nil))
+(add-hook 'portal-view-close-hook #'portal-terminal--command-closed)
 
 (defun portal-terminal--project-names (roots)
   "Return an alist from each of ROOTS to a short name that tells it apart.

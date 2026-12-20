@@ -29,6 +29,9 @@
    once a test ends its process.  Its "text" is everything pasted into it, with a newline for
    each Enter, its "theme" the last one applied, false for the default, and
    its "opacity" the last one set, or the :opacity it was created with.
+   Each Enter also ends a command, the line pasted since the last one, which
+   the fake tells the core as a shell's integration would, while the core
+   wants them.
    The engine's themes are those in `themes' below, listed out of order.
 
    A web view's primitives are described below, at portal_web_load.
@@ -710,6 +713,17 @@ bool portal_terminal_press_enter(portal_view *terminal, portal_text *error)
     calls.entered++; /* Even if it fails. */
     if (!working(terminal, error))
         return false;
+    /* Its shell runs the line: a command that ends at once, with status 0
+       after a millisecond, under a title that is the line, as a shell's
+       integration titles one. */
+    const struct property *scrollback = get(terminal, "text");
+    const char *typed = scrollback ? scrollback->string.data : "";
+    size_t end = scrollback ? scrollback->string.length : 0, start = end;
+    while (start > 0 && typed[start - 1] != '\n')
+        start--;
+    if (portal_terminal_commands_wanted())
+        portal_terminal_command((portal_string) {terminal->target, strlen(terminal->target)}, 0,
+                                1000000, (portal_string) {typed + start, end - start});
     append(terminal, "text", "", "\n", 1);
     return true;
 }

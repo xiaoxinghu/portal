@@ -602,6 +602,28 @@ and the buffer current."
                      '(:action "out")))
       (portal-rex-gui-tests--none server "com.superlogical.terminal.write"))))
 
+(ert-deftest portal-rex-gui-a-block-reports-no-command-that-ends ()
+  :tags '(:gui)
+  ;; A block's output can be replayed, so the marks of a shell's
+  ;; integration in it report no command, though a function listens.
+  (portal-fake-rex-with (server)
+    (let* ((calls nil)
+           (record (lambda (command) (push command calls))))
+      (unwind-protect
+          (portal-rex-gui-tests--showing server
+            ;; Added once the block shows, so the module is asked for its
+            ;; commands.
+            (add-hook 'portal-terminal-command-functions record)
+            (should (equal portal-terminal--command-heard target))
+            (portal-fake-rex-command
+             server :output "block:fake-1"
+             :data "\e]133;C\amade\r\n\e]133;D;0\a\e]133;A\a$ marked")
+            ;; Shown, so parsed: the marks came before it.
+            (portal-rex-gui-tests--shows target "marked")
+            (accept-process-output nil 0.5)
+            (should-not calls))
+        (remove-hook 'portal-terminal-command-functions record)))))
+
 ;;; A block's details
 
 (defun portal-rex-gui-tests--event (server name &rest payload)

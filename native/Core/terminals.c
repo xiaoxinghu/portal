@@ -5,7 +5,9 @@
    platform owns the terminal engine, its process and its theme catalog, and
    reports changes to what a terminal describes.  The core keeps no theme,
    opacity or text size: Lisp holds the theme and the opacity and works out
-   each terminal's size, and passes them to each new terminal. */
+   each terminal's size, and passes them to each new terminal.  It keeps the
+   commands that ended, while Lisp asks for them, until Emacs takes them. */
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -291,6 +293,156 @@ bool portal_terminals_find_step(portal_string target, bool backward, portal_text
 void portal_terminal_changed(portal_string target)
 {
     portal_views_announce(target, PORTAL_TERMINAL, "terminal");
+}
+
+/* Commands that ended. */
+
+/* A command that ended, waiting for Emacs: its terminal's target, then one
+   JSON object, which names the target too. */
+struct command {
+    struct command *next;
+    size_t target, length; /* How many bytes of DATA each takes. */
+    char data[];
+};
+
+static struct {
+    char **heard; /* The targets of the terminals Lisp listens to. */
+    size_t count;
+    struct command *first, *last; /* Every terminal's, oldest first. */
+} commands;
+
+/* Where TARGET is in commands.heard, or commands.count if it is not. */
+static size_t heard_at(portal_string target)
+{
+    size_t at = 0;
+    while (at < commands.count
+           && (strlen(commands.heard[at]) != target.length
+               || memcmp(commands.heard[at], target.data, target.length)))
+        at++;
+    return at;
+}
+
+/* Drop the waiting commands of *TARGET, or of every terminal for NULL. */
+static void drop_commands(const portal_string *target)
+{
+    struct command **link = &commands.first;
+    commands.last = NULL;
+    while (*link) {
+        struct command *command = *link;
+        if (!target || (command->target == target->length
+                        && !memcmp(command->data, target->data, target->length))) {
+            *link = command->next;
+            free(command);
+        } else {
+            commands.last = command;
+            link = &command->next;
+        }
+    }
+}
+
+/* Listen to TARGET no longer, and drop what waits for it. */
+static void forget(portal_string target)
+{
+    size_t at = heard_at(target);
+    if (at < commands.count) {
+        free(commands.heard[at]);
+        commands.heard[at] = commands.heard[--commands.count];
+        if (!commands.count) {
+            free(commands.heard);
+            commands.heard = NULL;
+        }
+    }
+    drop_commands(&target);
+}
+
+bool portal_terminals_command_events(portal_string target, bool listen, portal_text *error)
+{
+    if (!listen) {
+        forget(target);
+        return true;
+    }
+    if (!portal_views_find(target, PORTAL_TERMINAL, error))
+        return false;
+    if (heard_at(target) == commands.count) {
+        char **heard = realloc(commands.heard, (commands.count + 1) * sizeof *heard);
+        char *copy = heard ? malloc(target.length + 1) : NULL;
+        if (heard)
+            commands.heard = heard;
+        if (!copy)
+            return fail_with(error, "Portal is out of memory");
+        memcpy(copy, target.data, target.length);
+        copy[target.length] = 0;
+        commands.heard[commands.count++] = copy;
+    }
+    return true;
+}
+
+bool portal_terminal_commands_wanted(void)
+{
+    return commands.count > 0;
+}
+
+void portal_terminals_closed(portal_string target)
+{
+    forget(target);
+}
+
+bool portal_terminals_commands(portal_text *json, portal_text *error)
+{
+    struct json array = {0};
+    put(&array, "[", 1);
+    for (const struct command *command = commands.first; command; command = command->next) {
+        if (command != commands.first)
+            put(&array, ",", 1);
+        put(&array, command->data + command->target, command->length);
+    }
+    put(&array, "]", 1);
+    if (array.failed) {
+        /* They wait on, for a call with memory to spare. */
+        free(array.data);
+        return fail_with(error, "Portal is out of memory");
+    }
+    drop_commands(NULL);
+    *json = (portal_text) {array.data, array.length};
+    return true;
+}
+
+/* Without memory for it, the command is lost. */
+void portal_terminal_command(portal_string target, int status, uint64_t nanoseconds,
+                             portal_string title)
+{
+    if (heard_at(target) == commands.count || !portal_views_find(target, PORTAL_TERMINAL, NULL)
+        || portal_views_fed(target))
+        return;
+    struct json json = {0};
+    char numbers[64];
+    put(&json, "{\"target\":", 10);
+    put_string(&json, target);
+    if (status >= 0)
+        put(&json, numbers, (size_t) snprintf(numbers, sizeof numbers, ",\"exit\":%d", status));
+    put(&json, numbers,
+        (size_t) snprintf(numbers, sizeof numbers, ",\"nanoseconds\":%" PRIu64 ",\"title\":",
+                          nanoseconds));
+    put_string(&json, title);
+    put(&json, "}", 1);
+    struct command *command =
+        json.failed ? NULL : malloc(sizeof *command + target.length + json.length);
+    if (command) {
+        *command = (struct command) {.target = target.length, .length = json.length};
+        memcpy(command->data, target.data, target.length);
+        memcpy(command->data + target.length, json.data, json.length);
+        if (commands.last)
+            commands.last->next = command;
+        else
+            commands.first = command;
+        commands.last = command;
+        /* One record for each.  Its reader takes every command that waits,
+           so that those of several terminals reach Emacs in the order they
+           ended: a later record may find none, and a record the pipe
+           refused is made up for by the next. */
+        portal_notify((portal_string) {"command", 7}, target, NULL, 0);
+    }
+    free(json.data);
 }
 
 void portal_terminal_input(portal_string target, const char *bytes, size_t length)

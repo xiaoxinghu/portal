@@ -68,4 +68,25 @@ bool portal_terminals_scroll(portal_string target, int64_t row, bool prompt, por
 bool portal_terminals_find(portal_string target, portal_string query, portal_text *error);
 bool portal_terminals_find_step(portal_string target, bool backward, portal_text *error);
 
+/* Commands that end (portal_terminal_command).  The core keeps one only if
+   Lisp listens to its terminal when it ends, and Lisp listens to none at
+   first.  With LISTEN, keep each that ends from now on in TARGET's
+   terminal, and announce it with a "command TARGET" record; a fed
+   terminal's are never kept.  Without, no longer, and drop those that wait
+   for it.  One that ended in a terminal before Lisp listened to it is thus
+   never handed over.  Closing a view ends the listening to it.  Fails if
+   TARGET is to be listened to and names no open terminal. */
+bool portal_terminals_command_events(portal_string target, bool listen, portal_text *error);
+/* The commands that ended and wait for Emacs, of every terminal, oldest
+   first, as a JSON array of objects: "target", the terminal; "exit", the
+   status, left out when the engine gave none; "nanoseconds", how long the
+   command took; and "title", the terminal's title when it ended.  They
+   wait no longer.  All of them, not one terminal's, so that commands of
+   several terminals keep the order they ended in; a record may thus
+   announce a command an earlier call already returned, and then the array
+   may be empty. */
+bool portal_terminals_commands(portal_text *json, portal_text *error);
+/* TARGET's view has closed: drop what waits for it.  For views.c. */
+void portal_terminals_closed(portal_string target);
+
 #endif

@@ -2,7 +2,8 @@
 /* The core's terminal rules, native/Core/terminals.c, with the fake
    platform: option checks before creation, the theme catalog and applying a
    theme to every terminal, an opacity to every terminal, a text size to one, paste and Enter, reading
-   text, what a terminal describes, and the records that announce its changes.  The fake counts the
+   text, what a terminal describes, the records that announce its changes, and the commands
+   that ended, kept while Lisp listens.  The fake counts the
    primitives the core calls, and any call naming a destroyed view or a view
    of the wrong kind.  Records go to a real pipe, which the tests read as
    Emacs would. */
@@ -590,6 +591,151 @@ static void test_changes_announce_once_until_inspected(void)
     CHECK(!portal_fake_calls().misused);
 }
 
+/* Whether the waiting commands are exactly EXPECTED, a JSON array in which
+   each %s stands for the next of TARGETS; they wait no longer. */
+static bool commands_are(const char *expected, const char *const *targets)
+{
+    char wanted[1024];
+    size_t length = 0, next = 0;
+    for (const char *c = expected; *c && length + 64 < sizeof wanted; c++)
+        if (c[0] == '%' && c[1] == 's') {
+            length += (size_t) snprintf(wanted + length, sizeof wanted - length, "%s",
+                                        targets[next++]);
+            c++;
+        } else {
+            wanted[length++] = *c;
+        }
+    wanted[length] = 0;
+    portal_text json = {0}, error = {0};
+    bool same = portal_terminals_commands(&json, &error) && !strcmp(json.data, wanted);
+    if (!same)
+        fprintf(stderr, "Expected commands %s, got %s\n", wanted,
+                json.data ? json.data : error.data ? error.data : "nothing");
+    free(json.data);
+    free(error.data);
+    return same;
+}
+
+static void test_commands_wait_for_emacs_while_it_listens(void)
+{
+    portal_text error = {0};
+    const portal_option fed_option[] = {flag_option("fed", true)};
+    char *terminal = open_in("/"), *other = open_in("/"), *third = open_in("/");
+    char *fed = open_terminal(fed_option, 1, &error);
+    char *web = open_view("web", &error, NULL);
+    CHECK(fed != NULL);
+    char record[64], record_other[64], record_third[64], expected[256];
+    snprintf(record, sizeof record, "command %s\n", terminal);
+    snprintf(record_other, sizeof record_other, "command %s\n", other);
+    snprintf(record_third, sizeof record_third, "command %s\n", third);
+    CHECK(sent(""));
+    /* Nobody listens at first: nothing is kept and nothing is sent, and
+       the platform is told it need prepare nothing. */
+    CHECK(!portal_terminal_commands_wanted());
+    portal_terminal_command(text(terminal), 0, 1, text("make"));
+    CHECK(sent(""));
+    CHECK(commands_are("[]", NULL));
+    /* Each command that ends in a terminal Lisp listens to waits with its
+       own record, and Emacs receives them all at once in the order they
+       ended, whichever terminal each ended in.  A status the engine did
+       not give is left out, and a title may hold anything. */
+    CHECK(portal_terminals_command_events(text(terminal), true, &error));
+    CHECK(portal_terminals_command_events(text(terminal), true, &error));
+    CHECK(portal_terminals_command_events(text(other), true, &error));
+    CHECK(portal_terminal_commands_wanted());
+    portal_terminal_command(text(terminal), 0, 1500000000, text("make"));
+    portal_terminal_command(text(other), 3, 20, text("cc count.c"));
+    portal_terminal_command(text(terminal), -1, 0, text("a \"b\" \\ \xc3\xa9\n"));
+    portal_terminal_command(text(terminal), 255, UINT64_MAX, text(""));
+    snprintf(expected, sizeof expected, "%s%s%s%s", record, record_other, record, record);
+    CHECK(sent(expected));
+    CHECK(commands_are(
+        "[{\"target\":\"%s\",\"exit\":0,\"nanoseconds\":1500000000,\"title\":\"make\"},"
+        "{\"target\":\"%s\",\"exit\":3,\"nanoseconds\":20,\"title\":\"cc count.c\"},"
+        "{\"target\":\"%s\",\"nanoseconds\":0,\"title\":\"a \\\"b\\\" \\\\ \xc3\xa9\\u000a\"},"
+        "{\"target\":\"%s\",\"exit\":255,\"nanoseconds\":18446744073709551615,\"title\":\"\"}]",
+        (const char *[]) {terminal, other, terminal, terminal}));
+    /* Received once: the reader of a later record finds none. */
+    CHECK(commands_are("[]", NULL));
+    /* Receiving leaves a terminal's change record alone. */
+    portal_terminal_changed(text(terminal));
+    portal_terminal_command(text(terminal), 0, 1, text("ls"));
+    portal_terminal_changed(text(terminal));
+    snprintf(expected, sizeof expected, "terminal %s\n%s", terminal, record);
+    CHECK(sent(expected));
+    CHECK(commands_are("[{\"target\":\"%s\",\"exit\":0,\"nanoseconds\":1,\"title\":\"ls\"}]",
+                       (const char *[]) {terminal}));
+    portal_terminal_changed(text(terminal));
+    CHECK(sent(""));
+    /* Only the terminals listened to: a command that ended in another is
+       not there for whoever listens to that one later. */
+    portal_terminal_command(text(third), 0, 1, text("before anyone listened"));
+    portal_terminal_command(text(terminal), 0, 1, text("mine"));
+    CHECK(sent(record));
+    CHECK(portal_terminals_command_events(text(third), true, &error));
+    portal_terminal_command(text(third), 0, 1, text("listened to"));
+    CHECK(sent(record_third));
+    CHECK(commands_are("[{\"target\":\"%s\",\"exit\":0,\"nanoseconds\":1,\"title\":\"mine\"},"
+                       "{\"target\":\"%s\",\"exit\":0,\"nanoseconds\":1,\"title\":\"listened to\"}]",
+                       (const char *[]) {terminal, third}));
+    /* A terminal listened to no longer loses what waits for it, and only
+       it, and its later commands are not kept until it is listened to
+       again. */
+    portal_terminal_command(text(terminal), 0, 1, text("stays"));
+    portal_terminal_command(text(third), 0, 1, text("goes"));
+    snprintf(expected, sizeof expected, "%s%s", record, record_third);
+    CHECK(sent(expected));
+    CHECK(portal_terminals_command_events(text(third), false, &error));
+    portal_terminal_command(text(third), 0, 1, text("unheard"));
+    CHECK(sent(""));
+    CHECK(commands_are("[{\"target\":\"%s\",\"exit\":0,\"nanoseconds\":1,\"title\":\"stays\"}]",
+                       (const char *[]) {terminal}));
+    CHECK(portal_terminals_command_events(text(third), true, &error));
+    CHECK(commands_are("[]", NULL));
+    portal_terminal_command(text(third), 1, 2, text("heard"));
+    CHECK(sent(record_third));
+    CHECK(commands_are("[{\"target\":\"%s\",\"exit\":1,\"nanoseconds\":2,\"title\":\"heard\"}]",
+                       (const char *[]) {third}));
+    /* What waits for a terminal goes when its view closes, with the
+       listening to it; the others' wait on.  A fed terminal's output may
+       be a replay: none of its commands is kept, listened to or not.  Nor
+       is one for a web view or a target that names no view. */
+    char *closed = strdup(other);
+    CHECK(portal_terminals_command_events(text(fed), true, &error));
+    portal_terminal_command(text(other), 0, 1, text("left behind"));
+    portal_terminal_command(text(terminal), 0, 1, text("kept"));
+    portal_terminal_command(text(other), 0, 1, text("left behind too"));
+    snprintf(expected, sizeof expected, "%s%s%s", record_other, record, record_other);
+    CHECK(sent(expected));
+    close_view(other);
+    const char *silent[] = {fed, web, closed, "terminal:0", "", "terminal"};
+    for (size_t i = 0; i < sizeof silent / sizeof *silent; i++)
+        portal_terminal_command(text(silent[i]), 0, 1, text("replayed"));
+    CHECK(sent(""));
+    CHECK(commands_are("[{\"target\":\"%s\",\"exit\":0,\"nanoseconds\":1,\"title\":\"kept\"}]",
+                       (const char *[]) {terminal}));
+    /* Only an open terminal can be listened to; one listened to no longer
+       need not be open. */
+    CHECK(!portal_terminals_command_events(text(closed), true, &error));
+    snprintf(expected, sizeof expected, "No Portal view %s", closed);
+    CHECK(says(&error, expected));
+    CHECK(!portal_terminals_command_events(text(web), true, &error));
+    snprintf(expected, sizeof expected, "No Portal view %s", web);
+    CHECK(says(&error, expected));
+    CHECK(portal_terminals_command_events(text(closed), false, &error));
+    free(closed);
+    /* With the last terminal listened to gone, none is wanted. */
+    CHECK(portal_terminals_command_events(text(terminal), false, &error));
+    CHECK(portal_terminals_command_events(text(fed), false, &error));
+    CHECK(portal_terminal_commands_wanted());
+    close_view(third);
+    CHECK(!portal_terminal_commands_wanted());
+    close_view(terminal);
+    close_view(fed);
+    close_view(web);
+    CHECK(!portal_fake_calls().misused);
+}
+
 int main(void)
 {
     int fds[2];
@@ -609,6 +755,7 @@ int main(void)
     test_targets_must_name_open_terminals();
     test_a_terminal_describes_itself();
     test_changes_announce_once_until_inspected();
+    test_commands_wait_for_emacs_while_it_listens();
     CHECK(!portal_fake_calls().misused);
     portal_channel_connect(-1);
     close(records);

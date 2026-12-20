@@ -269,6 +269,75 @@ Lisp-side `setenv`, buffer-local `process-environment` and `exec-path` cannot
 affect launched programs. The shell reports missing programs inside the
 terminal.
 
+### When a command ends
+
+`portal-terminal-command-functions` is an abnormal hook that runs when a
+command ends in a terminal, as a finished build or a failed test does. Each
+function is called with one plist, in the buffer of the terminal the command
+ran in, once for each command, in the order they ended, across terminals too:
+
+```elisp
+(add-hook 'portal-terminal-command-functions
+          (lambda (command)
+            (unless (eql (plist-get command :exit) 0)
+              (message "%s: %s failed after %.1f s" (buffer-name)
+                       (or (plist-get command :title) "a command")
+                       (plist-get command :duration)))))
+```
+
+| Key | Value |
+| --- | --- |
+| `:exit` | The command's exit status, an integer from 0 to 255, or nil if Ghostty reports none. |
+| `:duration` | How long the command took, in seconds, a float. |
+| `:title` | The terminal's title when the command ended, a string, or nil if it had none. |
+
+- **Which commands.** Those the shell's integration marks: it tells the
+  terminal where a command's output starts and where it ends (OSC 133 C and
+  D), and Ghostty reports the command once both have come. Ghostty loads its
+  integration by itself into the shells it knows; zsh is the one tried with
+  Portal. A shell without it reports nothing. Nor does a prompt drawn again
+  without a command, as after an empty line. A line of several commands,
+  such as `cc count.c && ./a.out`, is one command, with the status of the
+  line. A full-screen program is one too, reported when it exits.
+- **The title is not a command line.** It is whatever the terminal's title
+  was when the command ended. Ghostty's integration for zsh sets the title
+  to the command as it starts, its first line when it has several, so that
+  is what the title holds unless the program set one of its own. Portal
+  takes it as the command ends: the next prompt sets another at once, and
+  that is the one `portal-terminal-metadata` has by the time the hook runs.
+- **A status Ghostty cannot hold.** The Ghostty Portal ships turns a missing
+  status into 0 and one outside 0 to 255 into 1, so `:exit` is never nil
+  with it, and a 0 or a 1 may stand for either. The shell's own statuses
+  need no such care: an `exit 300` is 44 before Ghostty sees it.
+- **The time is Ghostty's**, from when it handled the command's start to
+  when it handled its end, both on Emacs's main thread. While Emacs is busy
+  neither is handled, so a command that started or ended meanwhile reads
+  shorter or longer by up to that long.
+- **No output comes with it**, and by the time the hook runs the terminal
+  may show the next prompt, or the next command. Only Ghostty can tell
+  which text was a command's.
+- **The marks are all Ghostty goes by.** Output that holds them, as `cat`
+  of a recorded session does, reports the commands in it again. That is
+  why a [Rex block](rex.md#portals-terminal-commands), whose server sends
+  output again, reports none, whatever its shell marks.
+- **Only where something listens.** Portal asks a terminal for its commands
+  only while a function would run for it: one on the hook for every
+  terminal or, added with `add-hook`'s LOCAL argument, one in that
+  terminal's buffer. A command that ended in a terminal nobody listened to
+  is never reported, whoever listens later. One that ended in a terminal
+  somebody did listen to is heard by the functions on the hook when it
+  runs, a moment later, so by one added in between as well.
+- **The functions run from a timer**, once Emacs has read from the native
+  module, never inside its process filter. So they may wait for process
+  output, or prompt, though a prompt will come while you are doing something
+  else. They run for one command at a time: a command that ends while a
+  function waits is run after those that ended before it. Each function is
+  called in the terminal's buffer, whatever buffer the one before it left
+  current, and none is once that buffer is killed. An error in a function
+  is shown as a message, after the debugger when `debug-on-error` is set;
+  the other functions still hear of that command, and all of them of later
+  ones.
+
 ### Choosing terminals
 
 `M-x portal-terminal-choose` lists all terminals;
@@ -937,6 +1006,8 @@ What differs from macOS:
   primary selection. A paste that Ghostty would ask about, such as text with
   a newline in it, goes ahead: you asked for it. A program asking to read
   the clipboard is refused, since there is nobody to ask.
+- **Commands that end** are not reported yet:
+  [`portal-terminal-command-functions`](#when-a-command-ends) never runs.
 - **Rex blocks** show their screens as on macOS
   ([the Rex guide](rex.md#on-linux)). Portal feeds a block's terminal on a
   thread of its own, where on macOS the Ghostty wrapper does, and a block

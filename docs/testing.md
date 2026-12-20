@@ -492,6 +492,13 @@ sh test/views-gui.sh
 Pass an ERT selector regexp to run part of its tier. It fails on any skip.
 The [platform matrix](platforms.md) uses the suite as the view acceptance check.
 
+Its tests of [commands that end](terminals.md#when-a-command-ends) run real
+shells, each a disposable zsh with a `ZDOTDIR` of its own, so none reads your
+startup files. Ghostty loads its shell integration by itself only when the
+terminal's command is a shell it knows, and these start through `env`, so the
+shell's `.zshrc` loads it from `GHOSTTY_RESOURCES_DIR`, as Ghostty's manual
+setup does; the shell without integration has a `.zshrc` that does not.
+
 `PORTAL_TEST_WEBKIT_FEATURES` sets features of WebKit's private list on every
 web view the graphical suites make, before it makes its page: keys with 0 or
 1, as `Key=0,Other=1`. The test module sets them; Portal never does. It also
