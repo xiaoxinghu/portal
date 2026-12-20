@@ -222,6 +222,33 @@ Send the `bridge' record with `portal-fake-native-send'."
 (defun portal--inspect (target)
   (copy-sequence (gethash target portal-fake-native--views)))
 
+(defun portal--still (target background &optional opacity)
+  (portal-fake-native--call 'portal--still target background opacity)
+  (let ((view (portal-fake-native--view target)))
+    ;; Wanting none drops the still that waits.
+    (unless background (setq view (plist-put view :still nil)))
+    (puthash target (plist-put view :stills (and background (list background opacity)))
+             portal-fake-native--views))
+  t)
+
+(defun portal--still-data (target)
+  (portal-fake-native--call 'portal--still-data target)
+  (let* ((view (portal-fake-native--view target))
+         (data (plist-get view :still)))
+    (puthash target (plist-put view :still nil) portal-fake-native--views)
+    data))
+
+(defun portal-fake-native-still (target data)
+  "TARGET's view takes the still DATA, a unibyte string, as one asked of it.
+It waits for Emacs, and its `still' record is sent with
+`portal-fake-native-send'.  Return nil, doing nothing, unless stills of
+TARGET are wanted, as the native module drops one that comes late."
+  (let ((view (portal-fake-native--view target)))
+    (when (plist-get view :stills)
+      (puthash target (plist-put view :still data) portal-fake-native--views)
+      (portal-fake-native-send (format "still %s\n" target))
+      t)))
+
 (defun portal-fake-native-report (target &rest facts)
   "Set FACTS, such as :title, :pwd and :exited, in terminal TARGET's state.
 Then send its `terminal' record, as the native module does for a change."
