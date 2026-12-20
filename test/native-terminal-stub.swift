@@ -29,6 +29,7 @@ final class TerminalSession: PortalView {
     func setOpacity(_ opacity: Double) throws {}
     func copy() throws {}
     func paste() throws {}
+    func still(_ done: @escaping @MainActor (CGImage?) -> Void) { done(nil) }
 }
 
 @MainActor

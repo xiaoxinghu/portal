@@ -170,6 +170,18 @@ bool portal_view_describe(portal_view *view, portal_text *state, portal_text *er
    view's new place with its window's next update, as it shows Emacs's
    drawing, and does nothing here. */
 bool portal_frames_drawn(portal_text *error);
+/* Take a still of VIEW: a picture of what it shows now, at its own size in
+   its screen's pixels, drawn at OPACITY, from 0 to 1, over BACKGROUND, a
+   color as 0xRRGGBB in sRGB, both of which the core has checked, and
+   encoded as a PNG.  A still is a copy: nothing VIEW draws later shows in
+   it.  Report it with portal_view_still_taken, below, and TOKEN, the
+   core's name for this still, never 0 and never reused: during this call
+   or after it returns.  Report no still, with no bytes, when VIEW has no
+   true picture to give now: a page whose load has not ended, of which a
+   still is blank, or a view that has drawn nothing yet.  Only the macOS
+   backend takes stills so far; Linux's fails, saying so. */
+bool portal_view_still(portal_view *view, uint64_t token, uint32_t background, double opacity,
+                       portal_text *error);
 
 /* Web views.  The core decides what a web view loads and how, where its page
    may navigate, which messages cross the bridge, and how large each site's
@@ -659,6 +671,15 @@ bool portal_status_hide(portal_text *error);
    announces them here. */
 bool portal_notify(portal_string type, portal_string target, const portal_string *fields,
                    size_t count);
+/* The still that portal_view_still asked of TARGET's view with TOKEN:
+   LENGTH bytes of PNG, borrowed, or none, with a LENGTH of 0.  The core
+   keeps a view's latest still for Emacs, in place of one Emacs has not
+   taken, and tells Emacs with a "still TARGET" record, sending no other
+   for that view until Emacs has taken the still.  It ignores a TOKEN that
+   is not the last it asked TARGET's view with, and a target that names no
+   open view, so a still that arrives late reaches nothing. */
+void portal_view_still_taken(portal_string target, uint64_t token, const void *png,
+                             size_t length);
 /* The panel lost key status. Record: "launcher-blur SESSION". */
 bool portal_launcher_blurred(uint64_t session);
 /* A timer from portal_timer_start has fired. */
@@ -902,6 +923,12 @@ void portal_web_committed(portal_string target, portal_string url);
    left loads again rather than reloading this one.  The Linux backend
    calls it; on macOS WebKit tells of no such move. */
 void portal_web_moved(portal_string target, portal_string url);
+/* A load of the page in TARGET has ended: it finished, or it failed and
+   the view shows what it has.  While Emacs wants stills of the view
+   (views.h) the core asks for one, as a still asked for during the load
+   was none, and one taken before it shows the page that was.  Only the
+   macOS backend calls it so far. */
+void portal_web_loaded(portal_string target);
 /* Something failed that the page cannot report: a load of TARGET's page, its
    web process, or, when TOKEN is not 0, the delivery of the message that
    portal_web_post sent with TOKEN.  MESSAGE says what, for the app's buffer;

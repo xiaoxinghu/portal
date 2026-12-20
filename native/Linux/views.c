@@ -1128,6 +1128,18 @@ bool portal_frames_drawn(portal_text *error)
     return true;
 }
 
+/* A still would be WPE WebKit's snapshot of a page and, of a terminal, a
+   copy of the frame Ghostty last handed over; neither is built. */
+bool portal_view_still(portal_view *view, uint64_t token, uint32_t background, double opacity,
+                       portal_text *error)
+{
+    (void) view;
+    (void) token;
+    (void) background;
+    (void) opacity;
+    return portal_linux_fail(error, "Portal takes no still of a view on Linux yet");
+}
+
 bool portal_view_describe(portal_view *view, portal_text *state, portal_text *error)
 {
     struct json json = {0};

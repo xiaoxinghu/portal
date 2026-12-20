@@ -41,6 +41,14 @@ enum Core {
         }
     }
 
+    /// The still asked of TARGET's view with TOKEN, as PNG, or nil for none.
+    static func stillTaken(_ target: String, token: UInt64, png: Data?) {
+        borrow(target) { target in
+            guard let png, !png.isEmpty else { return portal_view_still_taken(target, token, nil, 0) }
+            png.withUnsafeBytes { portal_view_still_taken(target, token, $0.baseAddress, $0.count) }
+        }
+    }
+
     static func hotkeyPressed(_ hotkey: UInt64) {
         portal_hotkey_pressed(hotkey)
     }
@@ -145,6 +153,11 @@ enum Core {
 
     static func committed(_ target: String, url: String) {
         borrowing([target, url]) { portal_web_committed($0[0], $0[1]) }
+    }
+
+    /// A load of TARGET's page ended, finished or failed.
+    static func loaded(_ target: String) {
+        borrow(target) { portal_web_loaded($0) }
     }
 
     /// TOKEN is 0 for a failure of the page itself, or a post's token.

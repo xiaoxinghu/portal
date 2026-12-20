@@ -372,6 +372,180 @@ static void test_closing_ends_the_view_once(void)
     close(fds[0]);
 }
 
+/* The still that waits for TARGET, to free, with its length in *LENGTH;
+   NULL when none waits. */
+static char *take_still(const char *target, size_t *length)
+{
+    portal_text png = {0}, error = {0};
+    CHECK(portal_views_take_still(text(target), &png, &error));
+    *length = png.length;
+    return png.data;
+}
+
+static void test_only_the_latest_still_reaches_emacs(void)
+{
+    int fds[2];
+    if (pipe(fds) || fcntl(fds[0], F_SETFL, O_NONBLOCK) == -1)
+        abort();
+    CHECK(portal_channel_connect(fds[1]));
+    portal_text error = {0};
+    size_t length;
+    char *terminal = open_view("terminal", &error, "directory", "/tmp", NULL);
+    portal_view *native = portal_views_find(text(terminal), PORTAL_ANY_KIND, NULL);
+    char record[64];
+    snprintf(record, sizeof record, "still %s\n", terminal);
+    struct portal_fake_calls before = portal_fake_calls();
+
+    /* Nothing waits, and nothing is asked, until Emacs wants stills; what
+       is no color or no opacity asks nothing. */
+    CHECK(!take_still(terminal, &length));
+    CHECK(!portal_views_still(text(terminal), true, 0x1000000, 0.45, &error));
+    CHECK(says(&error, "A still's background must be a color, 0xRRGGBB"));
+    CHECK(!portal_views_still(text(terminal), true, 0x102030, 1.5, &error));
+    CHECK(says(&error, "A still's opacity must be a number from 0 to 1"));
+    CHECK(!portal_views_still(text(terminal), true, 0x102030, 0.0 / 0.0, &error));
+    CHECK(says(&error, "A still's opacity must be a number from 0 to 1"));
+    CHECK(!portal_views_still(text("terminal:999"), true, 0x102030, 0.45, &error));
+    CHECK(says(&error, "No Portal view terminal:999"));
+    CHECK(same_calls(portal_fake_calls(), before));
+    CHECK(!portal_fake_still_asked(native));
+
+    /* Wanted, one is asked of the platform, with the color and opacity. */
+    CHECK(portal_views_still(text(terminal), true, 0x102030, 0.45, &error));
+    CHECK(portal_fake_calls().stills == before.stills + 1);
+    CHECK(shows(terminal, "\"still-background\":1056816", "\"still-opacity\":0.45", NULL));
+    uint64_t first = portal_fake_still_asked(native);
+    CHECK(first);
+    /* None was to be had: Emacs hears nothing, and that asking is over. */
+    portal_view_still_taken(text(terminal), first, NULL, 0);
+    portal_view_still_taken(text(terminal), first, "late", 4);
+    CHECK(!strcmp(drain(fds[0]), ""));
+    CHECK(!take_still(terminal, &length));
+
+    /* Asked twice, only the later still counts, whichever comes first. */
+    CHECK(portal_views_still(text(terminal), true, 0x102030, 0.45, &error));
+    uint64_t second = portal_fake_still_asked(native);
+    CHECK(portal_views_still(text(terminal), true, 0xffffff, 1, &error));
+    uint64_t third = portal_fake_still_asked(native);
+    CHECK(second != first && third != second);
+    CHECK(shows(terminal, "\"still-background\":16777215", "\"still-opacity\":1", NULL));
+    portal_view_still_taken(text(terminal), second, "old", 3);
+    CHECK(!strcmp(drain(fds[0]), ""));
+    /* A still is any bytes. */
+    portal_view_still_taken(text(terminal), third, "one\0two", 7);
+    CHECK(!strcmp(drain(fds[0]), record));
+
+    /* One taken before Emacs took the last replaces it, with no second
+       record; Emacs takes the newer, once. */
+    CHECK(portal_views_still(text(terminal), true, 0xffffff, 1, &error));
+    portal_view_still_taken(text(terminal), portal_fake_still_asked(native), "newer", 5);
+    CHECK(!strcmp(drain(fds[0]), ""));
+    char *png = take_still(terminal, &length);
+    CHECK(png && length == 5 && !memcmp(png, "newer", 5));
+    free(png);
+    CHECK(!take_still(terminal, &length));
+    /* The next one is announced again. */
+    CHECK(portal_views_still(text(terminal), true, 0xffffff, 1, &error));
+    portal_view_still_taken(text(terminal), portal_fake_still_asked(native), "one\0two", 7);
+    CHECK(!strcmp(drain(fds[0]), record));
+    png = take_still(terminal, &length);
+    CHECK(png && length == 7 && !memcmp(png, "one\0two", 7));
+    free(png);
+
+    /* A platform that refuses changes nothing: the still asked for before
+       it still arrives. */
+    CHECK(portal_views_still(text(terminal), true, 0xffffff, 1, &error));
+    uint64_t asked = portal_fake_still_asked(native);
+    portal_fake_refuse(true);
+    CHECK(!portal_views_still(text(terminal), true, 0x000000, 0.5, &error));
+    CHECK(says(&error, "The fake refuses to run view primitives"));
+    portal_fake_refuse(false);
+    CHECK(portal_fake_still_asked(native) == asked);
+    portal_view_still_taken(text(terminal), asked, "kept", 4);
+    CHECK(!strcmp(drain(fds[0]), record));
+
+    /* No longer wanted, the still that waits is dropped, and one on its
+       way never arrives. */
+    CHECK(portal_views_still(text(terminal), true, 0xffffff, 1, &error));
+    asked = portal_fake_still_asked(native);
+    CHECK(portal_views_still(text(terminal), false, 0, 0, &error));
+    CHECK(!take_still(terminal, &length));
+    portal_view_still_taken(text(terminal), asked, "unwanted", 8);
+    CHECK(!strcmp(drain(fds[0]), ""));
+    CHECK(!take_still(terminal, &length));
+
+    /* A view that takes its still inside the primitive is heard as well. */
+    char *instant = open_view("terminal", &error, "directory", "/tmp", "still", "at once", NULL);
+    CHECK(portal_views_still(text(instant), true, 0xffffff, 1, &error));
+    snprintf(record, sizeof record, "still %s\n", instant);
+    CHECK(!strcmp(drain(fds[0]), record));
+    png = take_still(instant, &length);
+    CHECK(png && length == 7 && !memcmp(png, "at once", 7));
+    free(png);
+    close_view(instant);
+
+    /* A still that comes for a closed view reaches nothing, whether one
+       waited or not. */
+    CHECK(portal_views_still(text(terminal), true, 0xffffff, 1, &error));
+    asked = portal_fake_still_asked(native);
+    portal_view_still_taken(text(terminal), asked, "waits", 5);
+    snprintf(record, sizeof record, "still %s\n", terminal);
+    CHECK(!strcmp(drain(fds[0]), record));
+    CHECK(portal_views_still(text(terminal), true, 0xffffff, 1, &error));
+    asked = portal_fake_still_asked(native);
+    char *target = strdup(terminal);
+    close_view(terminal);
+    portal_view_still_taken(text(target), asked, "gone", 4);
+    CHECK(!strcmp(drain(fds[0]), ""));
+    portal_text gone = {0};
+    CHECK(!portal_views_take_still(text(target), &gone, &error));
+    free(error.data);
+    error = (portal_text) {0};
+    free(target);
+    CHECK(!portal_fake_calls().misused);
+    portal_channel_connect(-1);
+    close(fds[0]);
+}
+
+static void test_a_page_is_taken_again_when_a_load_ends(void)
+{
+    portal_text error = {0};
+    char *web = open_view("web", &error, NULL);
+    char *terminal = open_view("terminal", &error, "directory", "/tmp", NULL);
+    portal_view *page = portal_views_find(text(web), PORTAL_WEB, NULL);
+    struct portal_fake_calls before = portal_fake_calls();
+
+    /* A load that ends while no still is wanted asks for none. */
+    portal_web_loaded(text(web));
+    CHECK(same_calls(portal_fake_calls(), before));
+
+    /* While they are wanted, each load that ends asks for another, as the
+       first was asked: the one asked for during the load was none. */
+    CHECK(portal_views_still(text(web), true, 0x202020, 0.45, &error));
+    uint64_t during = portal_fake_still_asked(page);
+    portal_view_still_taken(text(web), during, NULL, 0);
+    portal_web_loaded(text(web));
+    CHECK(portal_fake_calls().stills == before.stills + 2);
+    CHECK(portal_fake_still_asked(page) != during);
+    CHECK(shows(web, "\"still-background\":2105376", "\"still-opacity\":0.45", NULL));
+    portal_web_loaded(text(web));
+    CHECK(portal_fake_calls().stills == before.stills + 3);
+
+    /* Only a page loads, and only an open one. */
+    CHECK(portal_views_still(text(terminal), true, 0x202020, 0.45, &error));
+    before = portal_fake_calls();
+    portal_web_loaded(text(terminal));
+    portal_web_loaded(text("web:999"));
+    CHECK(same_calls(portal_fake_calls(), before));
+
+    /* No longer wanted, a load asks for none. */
+    CHECK(portal_views_still(text(web), false, 0, 0, &error));
+    portal_web_loaded(text(web));
+    CHECK(same_calls(portal_fake_calls(), before));
+    close_view(web);
+    close_view(terminal);
+}
+
 int main(void)
 {
     test_targets_are_never_reused();
@@ -385,6 +559,8 @@ int main(void)
     test_a_refusing_platform_changes_nothing();
     test_descriptions_may_hold_json_whitespace();
     test_closing_ends_the_view_once();
+    test_only_the_latest_still_reaches_emacs();
+    test_a_page_is_taken_again_when_a_load_ends();
     CHECK(!portal_fake_calls().misused);
     if (failures) {
         fprintf(stderr, "%d checks failed\n", failures);

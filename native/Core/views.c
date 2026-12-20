@@ -3,8 +3,8 @@
    every kind shares.  A view is registered here from a successful create
    until close, and the platform view it holds is never used outside that
    span.  The platform renders views; Lisp chooses where (portal-view.el).
-   Each view keeps its input here too, which input.c manages, and what
-   web.c keeps for it.
+   Each view keeps its input here too, which input.c manages, what web.c
+   keeps for it, and its stills.
 
    The registry is a list in creation order.  Emacs has few views at once,
    so finding a target walks the list. */
@@ -21,6 +21,17 @@
 #include "views.h"
 #include "web.h"
 
+/* A view's stills (views.h). */
+struct still {
+    bool wanted;
+    bool announced; /* Its "still" record waits for Emacs to take the still. */
+    uint32_t background;
+    double opacity;
+    uint64_t token; /* The still asked of the platform last, or 0 once it came. */
+    char *png;      /* The latest still, LENGTH bytes waiting for Emacs, or NULL. */
+    size_t length;
+};
+
 struct view {
     struct view *next;
     portal_view *native;
@@ -32,6 +43,7 @@ struct view {
     struct portal_fed *fed; /* A fed terminal's rules (fed.h), or NULL. */
     uint32_t grid[4]; /* A fed terminal's pane's columns, rows and cell size (fed.h). */
     portal_edges edges; /* Where it is attached, while ATTACHED. */
+    struct still still;
     struct portal_input input;
     size_t length;
     char target[]; /* LENGTH bytes, NUL-terminated, such as "web:3". */
@@ -40,6 +52,7 @@ struct view {
 static struct {
     struct view *first, *last; /* Open views, oldest first. */
     uint64_t ids;              /* The last ID given out. */
+    uint64_t stills;           /* The last still's token given out. */
 } views;
 
 static const char *const kinds[] = {[PORTAL_WEB] = "web", [PORTAL_TERMINAL] = "terminal"};
@@ -236,8 +249,94 @@ bool portal_views_close(portal_string target, portal_text *error)
     portal_fed_free(view->fed);
     portal_web_closing((portal_string) {view->target, view->length}, view->web);
     portal_web_state_free(view->web);
+    free(view->still.png);
     free(view);
     return true;
+}
+
+/* Ask the platform for a still of VIEW, as VIEW's stills are wanted.  The
+   platform may report it before it returns, so the token is VIEW's first. */
+static bool ask_for_still(struct view *view, portal_text *error)
+{
+    uint64_t previous = view->still.token;
+    view->still.token = ++views.stills;
+    if (portal_view_still(view->native, view->still.token, view->still.background,
+                          view->still.opacity, error))
+        return true;
+    /* Nothing changed: the still asked for before this one may still come. */
+    view->still.token = previous;
+    return false;
+}
+
+bool portal_views_still(portal_string target, bool wanted, uint32_t background, double opacity,
+                        portal_text *error)
+{
+    struct view *view = find(target, PORTAL_ANY_KIND, error);
+    if (!view)
+        return false;
+    if (!wanted) {
+        free(view->still.png);
+        view->still = (struct still) {0};
+        return true;
+    }
+    if (background > 0xffffff)
+        return fail_with(error, "A still's background must be a color, 0xRRGGBB");
+    if (!(opacity >= 0 && opacity <= 1))
+        return fail_with(error, "A still's opacity must be a number from 0 to 1");
+    bool was_wanted = view->still.wanted;
+    uint32_t old_background = view->still.background;
+    double old_opacity = view->still.opacity;
+    view->still.wanted = true;
+    view->still.background = background;
+    view->still.opacity = opacity;
+    if (ask_for_still(view, error))
+        return true;
+    view->still.wanted = was_wanted;
+    view->still.background = old_background;
+    view->still.opacity = old_opacity;
+    return false;
+}
+
+bool portal_views_take_still(portal_string target, portal_text *png, portal_text *error)
+{
+    struct view *view = find(target, PORTAL_ANY_KIND, error);
+    if (!view)
+        return false;
+    *png = (portal_text) {view->still.png, view->still.length};
+    view->still.png = NULL;
+    view->still.length = 0;
+    view->still.announced = false;
+    return true;
+}
+
+void portal_view_still_taken(portal_string target, uint64_t token, const void *png,
+                             size_t length)
+{
+    struct view *view = find(target, PORTAL_ANY_KIND, NULL);
+    if (!view || !token || view->still.token != token)
+        return;
+    view->still.token = 0;
+    /* None: the still that waits, if one does, is still the latest. */
+    char *copy = png && length ? malloc(length) : NULL;
+    if (!copy)
+        return;
+    memcpy(copy, png, length);
+    free(view->still.png);
+    view->still.png = copy;
+    view->still.length = length;
+    if (!view->still.announced)
+        view->still.announced =
+            portal_channel_send((portal_string) {"still", 5}, target, NULL, 0);
+}
+
+void portal_web_loaded(portal_string target)
+{
+    struct view *view = find(target, PORTAL_WEB, NULL);
+    if (!view || !view->still.wanted)
+        return;
+    portal_text error = {0};
+    ask_for_still(view, &error);
+    free(error.data); /* No one asked, so no one hears why. */
 }
 
 /* Whether C is JSON whitespace. */

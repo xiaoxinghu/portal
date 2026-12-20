@@ -14,6 +14,7 @@
 struct portal_fake_calls {
     size_t created, destroyed, attached, detached, described, misused;
     size_t drawn; /* Times Emacs said it had drawn its frames. */
+    size_t stills; /* Stills asked of views. */
     size_t loaded, went, posted; /* Web pages loaded, history steps, and messages posted. */
     size_t focused, unfocused, replayed, discarded;
     size_t copied, pasted; /* Copy and Paste commands given to views' apps. */
@@ -29,6 +30,10 @@ struct portal_fake_calls portal_fake_calls(void);
    fails without doing anything, as a platform does when called on the wrong
    thread. */
 void portal_fake_refuse(bool refuse);
+
+/* The token of the still the core asked of VIEW last, or 0 for none: what a
+   test reports that still with, through portal_view_still_taken. */
+uint64_t portal_fake_still_asked(portal_view *view);
 
 /* End TERMINAL's process, as when its shell exits: it describes itself as
    "exited", stays open, and reports the change with portal_terminal_changed. */

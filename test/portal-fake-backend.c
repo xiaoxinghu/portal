@@ -36,6 +36,12 @@
 
    A web view's primitives are described below, at portal_web_load.
 
+   Stills: a view created with the option :still, a string, takes that
+   string as its still at once, inside the primitive, as a platform may.
+   Any other takes none until a test reports one, with the token it was
+   asked with or another (portal_view_still_taken).  A view describes the
+   "still-background" and "still-opacity" it was last asked with.
+
    Failures on demand: creating a view with the option :fail fails, with that
    option's string as the message; attaching to a frame whose title starts
    with "deleted" fails, as the frame is gone; every terminal primitive on a
@@ -110,6 +116,7 @@ struct portal_view {
     bool gridded;
     uint32_t grid[2];
     size_t pending; /* Its bytes waiting to be parsed, as a test says. */
+    uint64_t still; /* The token of the still the core asked of it last, or 0. */
 };
 
 static struct portal_fake_calls calls;
@@ -457,6 +464,27 @@ bool portal_frames_drawn(portal_text *error)
         return false;
     calls.drawn++;
     return true;
+}
+
+bool portal_view_still(portal_view *view, uint64_t token, uint32_t background, double opacity,
+                       portal_text *error)
+{
+    if (!usable(view, -1, error) || refused(error))
+        return false;
+    calls.stills++;
+    view->still = token;
+    set_integer(view, "still-background", (int64_t) background);
+    set_real(view, "still-opacity", opacity);
+    const struct property *still = get(view, "still");
+    if (still && still->kind == STRING)
+        portal_view_still_taken((portal_string) {view->target, strlen(view->target)}, token,
+                                still->string.data, still->string.length);
+    return true;
+}
+
+uint64_t portal_fake_still_asked(portal_view *view)
+{
+    return view->still;
 }
 
 bool portal_view_describe(portal_view *view, portal_text *state, portal_text *error)

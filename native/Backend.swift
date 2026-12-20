@@ -272,6 +272,15 @@ public func portalFramesDrawn(_ error: UnsafeMutablePointer<portal_text>) -> Boo
     perform(error) { () } != nil
 }
 
+/// A terminal whose frame is of its size reports its still before this
+/// returns; one that has yet to draw for its size, and a page, report later.
+@_cdecl("portal_view_still")
+public func portalViewStill(_ view: OpaquePointer, _ token: UInt64, _ background: UInt32, _ opacity: Double,
+                            _ error: UnsafeMutablePointer<portal_text>) -> Bool {
+    let view = native(view)
+    return perform(error) { view.still(token: token, background: background, opacity: opacity) } != nil
+}
+
 @_cdecl("portal_view_describe")
 public func portalViewDescribe(_ view: OpaquePointer, _ state: UnsafeMutablePointer<portal_text>,
                                _ error: UnsafeMutablePointer<portal_text>) -> Bool {
