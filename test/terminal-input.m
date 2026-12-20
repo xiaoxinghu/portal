@@ -281,6 +281,45 @@ static emacs_value capture(emacs_env *env, ptrdiff_t nargs, emacs_value *args, v
     return nilValue;
 }
 
+/* The color Emacs last drew at X Y, points from the top-left corner of the
+   targeted frame's Emacs view, as a list (RED GREEN BLUE), each from 0 to
+   255; nil where that view has nothing. Read from the surface as `capture'
+   reads it, so it is what Emacs drew, an image it shows included, and no
+   native view over it. */
+static emacs_value drawnColor(emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
+{
+    (void)nargs; (void)data;
+    emacs_value nilValue = env->intern(env, "nil");
+    double x = env->extract_float(env, env->funcall(env, env->intern(env, "float"), 1, &args[0]));
+    double y = env->extract_float(env, env->funcall(env, env->intern(env, "float"), 1, &args[1]));
+    if (env->non_local_exit_check(env) != emacs_funcall_exit_return) return nilValue;
+    NSView *content = explicitWindow.contentView;
+    if (!content) return nilValue;
+    for (NSView *view in [@[content] arrayByAddingObjectsFromArray:descendants(content)]) {
+        if (![view isKindOfClass:NSClassFromString(@"EmacsView")]) continue;
+        [view.layer displayIfNeeded];
+        id contents = view.layer.contents;
+        if (!contents || CFGetTypeID((__bridge CFTypeRef)contents) != IOSurfaceGetTypeID()
+            || NSWidth(view.bounds) <= 0 || NSHeight(view.bounds) <= 0)
+            return nilValue;
+        IOSurfaceRef surface = (__bridge IOSurfaceRef)contents;
+        // The surface is in pixels, and its first row is the view's top.
+        size_t column = (size_t)floor(x * IOSurfaceGetWidth(surface) / NSWidth(view.bounds));
+        size_t row = (size_t)floor(y * IOSurfaceGetHeight(surface) / NSHeight(view.bounds));
+        if (x < 0 || y < 0 || column >= IOSurfaceGetWidth(surface) || row >= IOSurfaceGetHeight(surface))
+            return nilValue;
+        IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
+        const uint8_t *pixel = (const uint8_t *)IOSurfaceGetBaseAddress(surface)
+            + row * IOSurfaceGetBytesPerRow(surface) + column * 4;
+        // Emacs's surface is BGRA.
+        emacs_value color[] = {env->make_integer(env, pixel[2]), env->make_integer(env, pixel[1]),
+                               env->make_integer(env, pixel[0])};
+        IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+        return env->funcall(env, env->intern(env, "list"), 3, color);
+    }
+    return nilValue;
+}
+
 /* Move the pointer to X Y, in AppKit points from the main display's
    bottom-left corner, if given. Return where AppKit reports it, (X . Y). */
 static emacs_value pointer(emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
@@ -603,6 +642,10 @@ int emacs_module_init(struct emacs_runtime *runtime)
     args[0] = env->intern(env, "portal-test-capture-target");
     args[1] = env->make_function(env, 1, 1, capture,
         "Save what Emacs last drew in the targeted frame as a PNG at FILE.", NULL);
+    env->funcall(env, env->intern(env, "fset"), 2, args);
+    args[0] = env->intern(env, "portal-test-drawn-color");
+    args[1] = env->make_function(env, 2, 2, drawnColor,
+        "The color Emacs last drew at X Y in the targeted frame, as (RED GREEN BLUE).", NULL);
     env->funcall(env, env->intern(env, "fset"), 2, args);
     args[0] = env->intern(env, "portal-test-pointer");
     args[1] = env->make_function(env, 0, 2, pointer,

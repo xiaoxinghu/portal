@@ -111,6 +111,199 @@ its field.  Wait for that, as a person's next key would."
               (portal-integration-test--emacs-input)))
         (portal-terminal-close-all)))))
 
+;; Stills.  A pane that shows a view's buffer without the view shows a
+;; dimmed picture of it under the placard.  These read what Emacs drew there.
+
+(declare-function portal-test-drawn-color "test-terminal-input" (x y))
+(declare-function portal-test-native-target-frame "test-terminal-input" (title))
+(defvar portal-view--still)
+(defvar portal-view--still-panes)
+(defvar portal-view--still-opacity)
+(defvar portal-view--window)
+(defvar portal-view--closed-text)
+(declare-function portal-view--background "portal-view" (frame))
+(declare-function portal-view--with-frame-title "portal-view" (frame function))
+
+(defun portal-integration-test--still-image (pane)
+  "Return the image PANE shows as its buffer's still, or nil."
+  (with-current-buffer (window-buffer pane)
+    (when-let* ((overlay (cdr (assq pane portal-view--still-panes)))
+                (text (or (overlay-get overlay 'after-string)
+                          (overlay-get overlay 'before-string))))
+      (get-text-property 0 'display text))))
+
+(defun portal-integration-test--above (pane)
+  "Return the height of what PANE shows above its buffer's still, in pixels.
+A placard's two lines, and nothing in a buffer with text of its own."
+  (if (buffer-local-value 'portal-view--closed-text (window-buffer pane))
+      (* 2 (frame-char-height (window-frame pane)))
+    0))
+
+(defun portal-integration-test--drawn (x y)
+  "Return the color Emacs drew at X Y of the selected frame, as (R G B)."
+  (redisplay t)
+  (portal-view--with-frame-title (selected-frame) #'portal-test-native-target-frame)
+  (unwind-protect
+      (portal-test-drawn-color x y)
+    (portal-test-native-target-frame nil)))
+
+(defun portal-integration-test--near (color expected)
+  "Whether COLOR is EXPECTED, both (R G B), but for a display's rounding."
+  (and color (cl-every (lambda (a b) (<= (abs (- a b)) 12)) color expected)))
+
+(defun portal-integration-test--still-fits (pane)
+  "Check that PANE shows a still of its buffer's view, fitted to PANE.
+PANE shows the buffer of a view that another pane of the selected frame
+has: the still is under its placard, or above the buffer's own text.
+Return the size the still is shown at, as (WIDTH . HEIGHT)."
+  (let* ((view (buffer-local-value 'portal-view--window (window-buffer pane)))
+         (frame (window-frame pane))
+         (line (frame-char-height frame))
+         image)
+    (should (and view (not (eq view pane))))
+    (portal-terminal-test--wait
+     (lambda () (setq image (portal-integration-test--still-image pane))))
+    (let* ((data (plist-get (cdr image) :data))
+           (wide (lambda (start) (logior (ash (aref data start) 24) (ash (aref data (+ start 1)) 16)
+                                         (ash (aref data (+ start 2)) 8) (aref data (+ start 3)))))
+           (size (image-size image t frame)))
+      ;; A PNG of the view, as large as the view is in the screen's pixels.
+      (should-not (multibyte-string-p data))
+      (should (string-prefix-p "\211PNG\r\n\032\n" data))
+      (should (>= (funcall wide 16) (window-body-width view t)))
+      (should (>= (funcall wide 20) (window-body-height view t)))
+      (should (< (abs (- (/ (float (funcall wide 16)) (funcall wide 20))
+                         (/ (float (window-body-width view t)) (window-body-height view t))))
+                 0.02))
+      ;; Shown no larger than the view, within the pane, which keeps three
+      ;; lines for its text.
+      (should (<= 1 (car size) (min (window-body-width pane t) (window-body-width view t))))
+      (should (<= line (cdr size) (- (window-body-height pane t) (* 3 line))))
+      (should (>= (cdr (window-text-pixel-size pane nil t))
+                  (+ (portal-integration-test--above pane) (cdr size))))
+      size)))
+
+(defun portal-integration-test--still (pane color)
+  "Check that PANE shows a still that is COLOR in its middle, dimmed.
+COLOR is (R G B), each from 0 to 255, the color the view shows there.
+PANE is as `portal-integration-test--still-fits' has it.  Return the
+color Emacs drew in the middle of the still."
+  (let* ((size (portal-integration-test--still-fits pane))
+         (frame (window-frame pane))
+         (edges (window-inside-pixel-edges pane))
+         (background (portal-view--background frame))
+         (dimmed (cl-mapcar (lambda (channel shift)
+                              (round (+ (* portal-view--still-opacity channel)
+                                        (* (- 1 portal-view--still-opacity)
+                                           (logand (ash background shift) 255)))))
+                            color '(-16 -8 0)))
+         ;; Emacs drew it there, the view's color dimmed over the frame's own,
+         ;; and its own background below it.
+         (drawn (portal-integration-test--drawn
+                 (+ (nth 0 edges) (/ (car size) 2.0))
+                 (+ (nth 1 edges) (portal-integration-test--above pane) (/ (cdr size) 2.0))))
+         (placard (portal-integration-test--drawn (+ (nth 0 edges) 2) (- (nth 3 edges) 2))))
+    (should (portal-integration-test--near
+             placard (mapcar (lambda (shift) (logand (ash background shift) 255)) '(-16 -8 0))))
+    (unless (portal-integration-test--near drawn dimmed)
+      (ert-fail (list "The still is not the view's color, dimmed" :drawn drawn
+                      :expected dimmed :background placard :size size)))
+    drawn))
+
+(defun portal-integration-test--still-of-a-new-pane (color)
+  "Split the selected pane, which has a view, until the new pane's still is COLOR.
+Each pane that appears takes a still of the view as it is then, and the
+view may not have drawn COLOR, (R G B), by the first.  Return the pane."
+  (let ((deadline (+ (float-time) 20))
+        pane drawn)
+    (while (and (not drawn) (< (float-time) deadline))
+      (when pane (delete-window pane))
+      (setq pane (split-window-right))
+      (portal-view-sync)
+      (setq drawn (ignore-error ert-test-failed
+                    (portal-integration-test--still pane color)))
+      (unless drawn (sit-for 0.2)))
+    (portal-integration-test--still pane color)
+    pane))
+
+(ert-deftest portal-integration-a-placard-pane-shows-a-still-of-its-page ()
+  :tags '(:gui)
+  (skip-unless (fboundp 'portal-test-drawn-color))
+  (portal-test--with-web
+    (portal-open-url
+     "data:text/html,<title>Red</title><body style='margin:0;background:rgb(255,0,0)'>")
+    (portal-test--wait-for-page "Red")
+    (let* ((target (portal-view-target))
+           (buffer (current-buffer))
+           (origin (selected-window))
+           (pane (split-window-right)))
+      (portal-view-sync)
+      (should (eq (buffer-local-value 'portal-view--window buffer) origin))
+      (portal-integration-test--still pane '(255 0 0))
+      ;; The still is a picture: the page changes, and it stays as it was.
+      (let ((first (portal-integration-test--still-image pane)))
+        (portal--web-load
+         target "data:text/html,<title>Blue</title><body style='margin:0;background:rgb(0,0,255)'>")
+        (portal-test--wait-for-page "Blue" target)
+        ;; A load that ends takes it again.
+        (portal-terminal-test--wait
+         (lambda () (not (eq (portal-integration-test--still-image pane) first))))
+        (portal-integration-test--still pane '(0 0 255)))
+      ;; The view comes to this pane, and the pane it left shows the still.
+      (select-window pane)
+      (portal-view-focus)
+      (should (eq (buffer-local-value 'portal-view--window buffer) pane))
+      (should-not (portal-integration-test--still-image pane))
+      (portal-integration-test--still origin '(0 0 255))
+      ;; Panes of another size each fit the picture to themselves: the pane
+      ;; split in two, and the pane the split made.
+      (let* ((whole (cdr (image-size (portal-integration-test--still-image origin) t)))
+             (small (with-selected-window origin (split-window-below))))
+        (portal-view-sync)
+        (dolist (pane (list origin small))
+          (portal-integration-test--still pane '(0 0 255))
+          (should (< (cdr (image-size (portal-integration-test--still-image pane) t))
+                     whole)))))))
+
+(ert-deftest portal-integration-a-placard-pane-shows-a-still-of-its-terminal ()
+  :tags '(:gui)
+  (skip-unless (fboundp 'portal-test-drawn-color))
+  (portal-terminal-test--session
+    (let ((buffer (current-buffer))
+          pane)
+      ;; The whole terminal in one color, which its shell sees first; its
+      ;; next frame shows it.
+      (portal-terminal-test--paste "printf '\\033]11;#ff0000\\007'; clear" t)
+      (portal-terminal-test--background-becomes portal-terminal-test--target "ff0000")
+      ;; A split narrows the terminal, and the still is of the terminal as
+      ;; narrow as it is now, not of the frame it showed before the split.
+      (setq pane (split-window-right))
+      (portal-view-sync)
+      (should (eq (buffer-local-value 'portal-view--window buffer) (selected-window)))
+      (portal-integration-test--still-fits pane)
+      (delete-window pane)
+      (portal-integration-test--still-of-a-new-pane '(255 0 0)))))
+
+(ert-deftest portal-integration-a-pane-shows-a-still-above-its-drawings-text ()
+  :tags '(:gui)
+  (skip-unless (fboundp 'portal-test-drawn-color))
+  ;; A drawing of one red rectangle, larger than any pane.
+  (portal-excalidraw-gui--drawing
+      (list (list :id "red" :type "rectangle" :x -4000 :y -4000 :width 8000 :height 8000
+                  :angle 0 :strokeColor "#ff0000" :backgroundColor "#ff0000" :fillStyle "solid"
+                  :strokeWidth 1 :strokeStyle "solid" :roughness 0 :opacity 100 :groupIds []
+                  :frameId :null :roundness :null :seed 1 :version 1 :versionNonce 1
+                  :isDeleted :false :boundElements :null :updated 1 :link :null :locked :false))
+      nil
+    ;; Its buffer holds the drawing's text, which a pane split from the
+    ;; view's shows the end of; the still is at the start, and the pane
+    ;; goes there to show it.
+    (goto-char (point-max))
+    (let ((pane (portal-integration-test--still-of-a-new-pane '(255 0 0))))
+      (should (= (window-start pane) (point-min)))
+      (should (string-prefix-p "{" (buffer-string)))
+      (should-not portal-view--closed-text))))
+
 (defun portal-integration-test--read-pid (receipt)
   "Wait until RECEIPT holds a full PID line and return it as a number."
   (let (pid)
