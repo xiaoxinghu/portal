@@ -189,7 +189,11 @@ to its terminal when it ends. `portal--terminal-command-events` turns that
 on and off for one terminal, and Lisp keeps it on for exactly those for
 which a function of `portal-terminal-command-functions` would run: one of
 the buffer's own value, or one of the default value unless the buffer's own
-leaves out `t`. So a terminal nobody follows queues nothing, and a function
+leaves out `t`. It works that out again whenever one of the three things
+it depends on changes: the hook's value anywhere, which a variable watcher
+sees; a view opening, on `portal-view-open-hook`, however it was opened; and
+a view closing, which ends the listening in the core. So a terminal nobody
+follows queues nothing, and a function
 added later never hears of a command that ended in one; while Lisp listens
 to no terminal the platform, which asks `portal_terminal_commands_wanted`
 first, prepares nothing either. The core keeps none for a [fed terminal](#rex-connections), whose

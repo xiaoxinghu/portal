@@ -685,6 +685,11 @@ asks for it, so that the other functions and the later commands are run."
 (setf (alist-get "command" portal-view-record-handlers nil nil #'equal)
       #'portal-terminal--commands)
 
+;; A view that opens is a terminal to listen to or not, however it was
+;; opened: the hook may hold a function already, for every terminal or, from
+;; its mode's hook, for this buffer, and the module may have loaded since.
+(add-hook 'portal-view-open-hook #'portal-terminal--command-sync)
+
 (defun portal-terminal--command-closed ()
   "Forget that the native module kept commands for the current buffer.
 On `portal-view-close-hook': the module stops by itself when a view closes."
@@ -806,9 +811,6 @@ QUICK-ROOT, or to the project of `default-directory', where it starts."
                                              :points portal-terminal--points
                                              :quick (and quick-root t)))))
             (add-hook 'window-state-change-functions #'portal-terminal--resize-shown 90)
-            ;; The module may have loaded since the hook took its functions,
-            ;; and this buffer may hold one of its own from its mode's hook.
-            (portal-terminal--command-sync)
             (portal-terminal-focus))
           (setq ready t))
       (unless ready

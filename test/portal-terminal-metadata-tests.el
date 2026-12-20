@@ -610,7 +610,28 @@ Each is t to keep them or nil to keep them no longer."
               (portal-metadata-test--settle)
               (should (equal calls '("new")))
               (kill-buffer third))
+            ;; However it was opened: a terminal another package opens with
+            ;; `portal-view-open' is asked for as well, for a function for
+            ;; every terminal or one its buffer already holds.
+            (with-current-buffer (generate-new-buffer "direct")
+              (portal-view-open 'terminal '(:directory "/"))
+              (should (equal (portal-metadata-test--listening (current-buffer)) '(t)))
+              (setq calls nil)
+              (portal-metadata-test--command (current-buffer) :exit 0 :nanoseconds 1
+                                             :title "direct")
+              (portal-metadata-test--settle)
+              (should (equal calls '("direct")))
+              (kill-buffer))
             (remove-hook 'portal-terminal-command-functions record)
+            (with-current-buffer (generate-new-buffer "direct")
+              (add-hook 'portal-terminal-command-functions record nil t)
+              (portal-view-open 'terminal '(:directory "/"))
+              (should (equal (portal-metadata-test--listening (current-buffer)) '(t)))
+              (kill-buffer))
+            (with-current-buffer (generate-new-buffer "direct")
+              (portal-view-open 'terminal '(:directory "/"))
+              (should-not (portal-metadata-test--listening (current-buffer)))
+              (kill-buffer))
             (setq calls nil)
             (let* ((portal-terminal-mode-hook
                     (list (lambda ()

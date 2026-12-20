@@ -25,6 +25,11 @@
 (declare-function portal--input "portal-input" (target action &optional serial))
 
 (defvar portal-view-load-hook nil "Hook run after the native module loads.")
+(defvar portal-view-open-hook nil
+  "Normal hook run in a buffer that has just taken a Portal view.
+Whether `portal-view-open' opened the view or `portal-view-adopt' took
+one already open: the buffer has its target and is among
+`portal-view-buffers'.")
 (defvar portal-view-close-hook nil
   "Normal hook run in a buffer whose Portal view has just closed.
 The buffer has no target by then, and may be about to be killed.")
@@ -294,6 +299,7 @@ the buffer cannot take it, as when it has a view already, it is closed."
           (portal-view--sync-buffer (current-buffer))
           (setq ready t))
       (unless ready (portal-view-close)))
+    (run-hooks 'portal-view-open-hook)
     target))
 
 (defun portal-view-close ()
