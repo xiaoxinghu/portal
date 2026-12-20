@@ -134,7 +134,8 @@ replace panes. Emacs handles splits, buffers and switching; terminals have no
 tab/split keys. Run tmux inside a terminal to retain `C-b`. There are no saved
 per-terminal pane layouts or tmux copy mode. Each buffer has one Portal view,
 which stays in its pane whichever pane is selected; other panes showing the
-buffer say the terminal is showing elsewhere, and `RET` or a click there brings
+buffer say the terminal is showing elsewhere, over a dimmed
+[still](#a-still-under-the-placard) of it, and `RET` or a click there brings
 it ([ADR 0001](adr/0001-one-portal-view-per-buffer.md)). Splitting a terminal
 leaves it where it was, so the new pane is free for another buffer. Views
 belong to no frame: switching to a terminal elsewhere moves its view, shell and
@@ -899,6 +900,42 @@ ones included, and to new ones, and outlast theme and text size changes.
 The text Emacs keeps in a view's buffer, the placard that says where the
 view is, is hidden in the pane that has the view, so it never shows
 through; other panes showing the buffer still show it.
+
+## A still under the placard
+
+A buffer's view is in one pane. Every other pane showing the buffer shows
+the placard, two lines that say where the view is, and under them a
+dimmed picture of the view: a still. It tells the panes of several
+terminals or pages apart at a glance, and it is a picture only. It does
+not follow the view: a terminal that prints more, or a video that plays,
+leaves it as it was.
+
+Portal takes the still at three moments and at no other, never on a timer:
+
+- when a pane that shows the placard appears, as after a split;
+- when the view moves to another pane, as `RET` or a click on the placard
+  moves it;
+- when the view's page finishes a load, for a page, a Markdown preview or a
+  drawing. A page that is still loading has no still until then.
+
+Each pane fits the still to itself: no larger than the view was, and no
+larger than the room under the placard, with its proportions kept. A pane
+that changes size fits the same picture again; one too short for a line
+of it shows the placard alone. A drawing's buffer holds the drawing's
+JSON, not a placard, so its still shows above that text, at the buffer's
+start, where the pane goes when its still first shows.
+
+The picture is drawn at a little under half strength over the frame's
+background color, as it was when the still was taken, so it does not read
+as the view itself, nor a terminal's as one that hangs. The view's own
+pane has no still. Set `portal-view-stills` to nil for the placard alone:
+
+```elisp
+(setopt portal-view-stills nil)
+```
+
+Portal takes stills on macOS. On Linux those panes show the placard
+alone.
 
 In an ordinary, opaque frame the terminal shows Emacs's own background
 through itself instead, tinting it. So set the opacity where the frame

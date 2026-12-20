@@ -301,7 +301,9 @@ scripts, styles and images. JavaScript is enabled by default.
 
 - Each web buffer has one view, which stays in its pane whichever pane is
   selected ([ADR 0001](adr/0001-one-portal-view-per-buffer.md)). Other panes
-  showing that buffer say the page is showing elsewhere: `RET` or a click
+  showing that buffer say the page is showing elsewhere, over a dimmed
+  [still](terminals.md#a-still-under-the-placard) of it, taken when the pane
+  appears, when the page moves and when it finishes a load: `RET` or a click
   there brings it, and the buffer's keys, such as `g`, act on the page where
   it is. Use two buffers for side-by-side pages.
 - Views belong to no frame: switching to the buffer elsewhere moves its page.
