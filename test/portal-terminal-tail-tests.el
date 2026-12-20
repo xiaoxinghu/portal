@@ -102,6 +102,15 @@ follows, and the blank rows after the last text are left out."
   (portal-tail-test--with '("one   " "two" "    " "  " "" "") '(10 6 0 6)
     (should (equal (portal-terminal-tail 2) "one\ntwo"))
     (should (equal (portal-terminal-tail 1) "two")))
+  ;; One line may be a run of spaces as long as the scrollback, with text
+  ;; after it: each run is passed over once.
+  (let ((run (make-string 50 ?\s)) (start (float-time)))
+    (portal-tail-test--with (append '("before  ") (make-list 4000 (list run)) '("X  " "after " ""))
+        '(50 8 0 4003)
+      (should (equal (portal-terminal-tail 2) (concat (make-string 200000 ?\s) "X\nafter")))
+      (should (equal (portal-terminal-tail 3)
+                     (concat "before\n" (make-string 200000 ?\s) "X\nafter"))))
+    (should (< (- (float-time) start) 10)))
   (portal-tail-test--with '("" "" "" "") '(10 4 0 4)
     (should (equal (portal-terminal-tail 5) "")))
   (portal-tail-test--with '("   " "" "" "") '(10 4 0 4)

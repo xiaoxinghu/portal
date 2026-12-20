@@ -399,6 +399,20 @@ screen that changes meanwhile the row is still one of the screen's."
             lines (1- lines)))
     (and start (substring text (1+ start)))))
 
+(defun portal-terminal--trimmed (text)
+  "Return TEXT without the blanks that end its lines or the lines that end it.
+Each run of blanks is passed over once: a line may be a run as long
+as the scrollback, with text after it."
+  (with-temp-buffer
+    (insert text)
+    (goto-char (point-min))
+    (while (not (eobp))
+      (end-of-line)
+      (delete-region (point) (progn (skip-chars-backward " \t") (point)))
+      (forward-line 1))
+    (skip-chars-backward "\n")
+    (buffer-substring (point-min) (point))))
+
 (defun portal-terminal--tail (target lines)
   "Return the last LINES lines of TARGET's text, or nil if TARGET is gone.
 The text is one read's, from a row before those lines to the end of
@@ -411,10 +425,8 @@ the first of them, so the next starts twice as far back."
            (span lines) start text tail)
        (while (progn
                 (setq start (max 0 (- line span))
-                      text (string-trim-right
-                            (replace-regexp-in-string
-                             "[ \t]+$" "" (portal-terminal--rows target columns start))
-                            "[ \t\n]+")
+                      text (portal-terminal--trimmed
+                            (portal-terminal--rows target columns start))
                       tail (portal-terminal--last-lines text lines))
                 (not (or tail (zerop start))))
          (setq span (* 2 span)))
