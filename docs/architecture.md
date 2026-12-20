@@ -186,13 +186,13 @@ before Emacs runs. On macOS `HostedTerminal` hears of it as libghostty-spm's
 `TerminalSurfaceCommandFinishedDelegate`; the Linux backend does not call it
 yet. The rest is the core's rule. It keeps a command only if Lisp listens
 to its terminal when it ends. `portal--terminal-command-events` turns that
-on and off: for every terminal as the default value of
-`portal-terminal-command-functions` gains its first function and loses its
-last, and for one terminal as its buffer's own value does. So a terminal
-nobody follows queues nothing, and a function added later never hears of a
-command that ended in one; while Lisp listens to no terminal the platform,
-which asks `portal_terminal_commands_wanted` first, prepares nothing
-either. The core keeps none for a [fed terminal](#rex-connections), whose
+on and off for one terminal, and Lisp keeps it on for exactly those for
+which a function of `portal-terminal-command-functions` would run: one of
+the buffer's own value, or one of the default value unless the buffer's own
+leaves out `t`. So a terminal nobody follows queues nothing, and a function
+added later never hears of a command that ended in one; while Lisp listens
+to no terminal the platform, which asks `portal_terminal_commands_wanted`
+first, prepares nothing either. The core keeps none for a [fed terminal](#rex-connections), whose
 output may be a replay. Each kept command waits in the core, with one
 `command TARGET` record for it: unlike a title, a command is an event, so
 none replaces another. On a record `portal--terminal-commands` hands over

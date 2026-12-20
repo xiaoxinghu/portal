@@ -321,7 +321,7 @@ ran in, once for each command, in the order they ended, across terminals too:
   why a [Rex block](rex.md#portals-terminal-commands), whose server sends
   output again, reports none, whatever its shell marks.
 - **Only where something listens.** Portal asks a terminal for its commands
-  only while a function would hear of them: one on the hook for every
+  only while a function would run for it: one on the hook for every
   terminal or, added with `add-hook`'s LOCAL argument, one in that
   terminal's buffer. A command that ended in a terminal nobody listened to
   is never reported, whoever listens later. One that ended in a terminal

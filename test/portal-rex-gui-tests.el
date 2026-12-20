@@ -611,9 +611,10 @@ and the buffer current."
            (record (lambda (command) (push command calls))))
       (unwind-protect
           (portal-rex-gui-tests--showing server
-            ;; Added with the module loaded, so it is asked for commands.
+            ;; Added once the block shows, so the module is asked for its
+            ;; commands.
             (add-hook 'portal-terminal-command-functions record)
-            (should portal-terminal--command-listening)
+            (should (equal portal-terminal--command-heard target))
             (portal-fake-rex-command
              server :output "block:fake-1"
              :data "\e]133;C\amade\r\n\e]133;D;0\a\e]133;A\a$ marked")

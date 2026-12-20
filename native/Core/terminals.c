@@ -306,8 +306,7 @@ struct command {
 };
 
 static struct {
-    bool every;    /* Whether Lisp asked for every terminal's. */
-    char **heard;  /* The targets of the terminals it asked for one by one. */
+    char **heard; /* The targets of the terminals Lisp listens to. */
     size_t count;
     struct command *first, *last; /* Every terminal's, oldest first. */
 } commands;
@@ -323,24 +322,15 @@ static size_t heard_at(portal_string target)
     return at;
 }
 
-/* Whether Lisp asked for the commands of TARGET's terminal. */
-static bool heard(portal_string target)
-{
-    return commands.every || heard_at(target) < commands.count;
-}
-
-/* Drop the waiting commands of *TARGET, or for NULL of every terminal;
-   with UNHEARD, only those of terminals Lisp no longer asks for. */
-static void drop_commands(const portal_string *target, bool unheard)
+/* Drop the waiting commands of *TARGET, or of every terminal for NULL. */
+static void drop_commands(const portal_string *target)
 {
     struct command **link = &commands.first;
     commands.last = NULL;
     while (*link) {
         struct command *command = *link;
-        portal_string its = {command->data, command->target};
-        if ((!target || (its.length == target->length
-                         && !memcmp(its.data, target->data, its.length)))
-            && !(unheard && heard(its))) {
+        if (!target || (command->target == target->length
+                        && !memcmp(command->data, target->data, target->length))) {
             *link = command->next;
             free(command);
         } else {
@@ -350,52 +340,50 @@ static void drop_commands(const portal_string *target, bool unheard)
     }
 }
 
+/* Listen to TARGET no longer, and drop what waits for it. */
 static void forget(portal_string target)
 {
     size_t at = heard_at(target);
-    if (at == commands.count)
-        return;
-    free(commands.heard[at]);
-    commands.heard[at] = commands.heard[--commands.count];
-    if (!commands.count) {
-        free(commands.heard);
-        commands.heard = NULL;
+    if (at < commands.count) {
+        free(commands.heard[at]);
+        commands.heard[at] = commands.heard[--commands.count];
+        if (!commands.count) {
+            free(commands.heard);
+            commands.heard = NULL;
+        }
     }
+    drop_commands(&target);
 }
 
-bool portal_terminals_command_events(const portal_string *target, bool listen,
-                                     portal_text *error)
+bool portal_terminals_command_events(portal_string target, bool listen, portal_text *error)
 {
-    if (!target) {
-        commands.every = listen;
-    } else if (!listen) {
-        forget(*target);
-    } else if (!portal_views_find(*target, PORTAL_TERMINAL, error)) {
+    if (!listen) {
+        forget(target);
+        return true;
+    }
+    if (!portal_views_find(target, PORTAL_TERMINAL, error))
         return false;
-    } else if (heard_at(*target) == commands.count) {
+    if (heard_at(target) == commands.count) {
         char **heard = realloc(commands.heard, (commands.count + 1) * sizeof *heard);
-        char *copy = heard ? malloc(target->length + 1) : NULL;
+        char *copy = heard ? malloc(target.length + 1) : NULL;
         if (heard)
             commands.heard = heard;
         if (!copy)
             return fail_with(error, "Portal is out of memory");
-        memcpy(copy, target->data, target->length);
-        copy[target->length] = 0;
+        memcpy(copy, target.data, target.length);
+        copy[target.length] = 0;
         commands.heard[commands.count++] = copy;
     }
-    if (!listen)
-        drop_commands(NULL, true);
     return true;
 }
 
 bool portal_terminal_commands_wanted(void)
 {
-    return commands.every || commands.count;
+    return commands.count > 0;
 }
 
 void portal_terminals_closed(portal_string target)
 {
-    drop_commands(&target, false);
     forget(target);
 }
 
@@ -414,7 +402,7 @@ bool portal_terminals_commands(portal_text *json, portal_text *error)
         free(array.data);
         return fail_with(error, "Portal is out of memory");
     }
-    drop_commands(NULL, false);
+    drop_commands(NULL);
     *json = (portal_text) {array.data, array.length};
     return true;
 }
@@ -423,7 +411,7 @@ bool portal_terminals_commands(portal_text *json, portal_text *error)
 void portal_terminal_command(portal_string target, int status, uint64_t nanoseconds,
                              portal_string title)
 {
-    if (!heard(target) || !portal_views_find(target, PORTAL_TERMINAL, NULL)
+    if (heard_at(target) == commands.count || !portal_views_find(target, PORTAL_TERMINAL, NULL)
         || portal_views_fed(target))
         return;
     struct json json = {0};

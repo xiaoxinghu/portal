@@ -561,16 +561,14 @@ module, so they may prompt or wait for process output; a command that
 ends meanwhile waits its turn.  An error in one is shown as a message:
 the other functions still hear of that command, and of later ones.")
 
-(defvar portal-terminal--command-listening nil
-  "Whether the native module was last told to keep every terminal's commands.
-It is, while the default value of `portal-terminal-command-functions'
-holds a function.")
 (defvar-local portal-terminal--command-heard nil
   "The target whose commands the native module was told to keep for this buffer.
-It is, while the buffer's own value of `portal-terminal-command-functions'
-holds a function; nil otherwise.")
+It is, while a function of `portal-terminal-command-functions' would run
+for a command that ends in the buffer's terminal; nil otherwise.")
 (defvar portal-terminal--command-queue nil
   "Commands taken from the native module and not yet run, oldest first.")
+(defvar portal-terminal--command-tail nil
+  "The last cons of `portal-terminal--command-queue' while it is not empty.")
 (defvar portal-terminal--command-state nil
   "How the run of `portal-terminal-command-functions' stands.
 nil, `scheduled' once a timer is to run them, or `running'.")
@@ -582,44 +580,53 @@ nil, `scheduled' once a timer is to run them, or `running'.")
          t)
        t))
 
+(defun portal-terminal--command-wanted-p (local value default)
+  "Return t if a hook function would run where the hook's value is VALUE.
+VALUE is a buffer's own value if LOCAL, and counts only then; DEFAULT is
+the default value, whose functions run too unless VALUE leaves out t."
+  (if local
+      (or (portal-terminal--hook-functions-p value)
+          (and (listp value) (not (functionp value)) (memq t value)
+               (portal-terminal--hook-functions-p default)))
+    (portal-terminal--hook-functions-p default)))
+
 (defun portal-terminal--command-sync (&optional change)
   "Have the native module keep the commands some function wants, no others.
-Those of every terminal while the default value of
-`portal-terminal-command-functions' holds a function, and besides those of
-each terminal whose buffer's own value does.  The module keeps a command
-only if it was asked for its terminal's when the command ended, so a
-function added later never hears of one that ended in a terminal nobody
-listened to.  CHANGE is (WHERE . VALUE) for a value the hook is about to
-take: its default for a nil WHERE, or its value in the buffer WHERE."
+Those of each terminal for which a function of
+`portal-terminal-command-functions' would run: one of its buffer's own
+value, or one of the default value unless the buffer's own leaves out t.
+The module keeps a command only if it was asked for its terminal's when
+the command ended, so a function added later never hears of one that
+ended in a terminal nobody listened to.  CHANGE is (WHERE BOUND VALUE)
+for a change the hook is about to see: its default for a nil WHERE, or
+its value in the buffer WHERE, becomes VALUE if BOUND and is no more
+otherwise."
   (when (fboundp 'portal--terminal-command-events)
-    (let ((every (portal-terminal--hook-functions-p
-                  (if (and change (null (car change)))
-                      (cdr change)
-                    (and (default-boundp 'portal-terminal-command-functions)
-                         (default-value 'portal-terminal-command-functions))))))
-      (unless (eq every portal-terminal--command-listening)
-        (portal--terminal-command-events nil every)
-        (setq portal-terminal--command-listening every)))
-    (dolist (buffer (portal-view-buffers 'terminal))
-      (let* ((target (buffer-local-value 'portal-view--target buffer))
-             (heard (and (portal-terminal--hook-functions-p
-                          (if (and change (eq buffer (car change)))
-                              (cdr change)
-                            (and (local-variable-p 'portal-terminal-command-functions buffer)
-                                 (buffer-local-value 'portal-terminal-command-functions buffer))))
-                         target)))
-        (unless (equal heard (buffer-local-value 'portal-terminal--command-heard buffer))
-          ;; This runs where the hook is set: a failure must not stop that.
-          (with-demoted-errors "Portal terminal commands: %S"
-            (portal--terminal-command-events target (and heard t))
-            (with-current-buffer buffer
-              (setq portal-terminal--command-heard heard))))))))
+    (let ((default (if (and change (null (car change)))
+                       (and (nth 1 change) (nth 2 change))
+                     (and (default-boundp 'portal-terminal-command-functions)
+                          (default-value 'portal-terminal-command-functions)))))
+      (dolist (buffer (portal-view-buffers 'terminal))
+        (let* ((target (buffer-local-value 'portal-view--target buffer))
+               (changing (and change (eq buffer (car change))))
+               (local (if changing
+                          (nth 1 change)
+                        (local-variable-p 'portal-terminal-command-functions buffer)))
+               (value (cond (changing (nth 2 change))
+                            (local (buffer-local-value 'portal-terminal-command-functions
+                                                       buffer))))
+               (heard (and (portal-terminal--command-wanted-p local value default) target)))
+          (unless (equal heard (buffer-local-value 'portal-terminal--command-heard buffer))
+            ;; This runs where the hook is set: a failure must not stop that.
+            (with-demoted-errors "Portal terminal commands: %S"
+              (portal--terminal-command-events target (and heard t))
+              (with-current-buffer buffer
+                (setq portal-terminal--command-heard heard)))))))))
 
 (defun portal-terminal--command-functions-changed (_symbol value operation where)
   "Follow `portal-terminal-command-functions' taking VALUE in WHERE on OPERATION."
   (unless (eq operation 'defvaralias)
-    (portal-terminal--command-sync
-     (cons where (and (not (eq operation 'makunbound)) value)))))
+    (portal-terminal--command-sync (list where (not (eq operation 'makunbound)) value))))
 (add-variable-watcher 'portal-terminal-command-functions
                       #'portal-terminal--command-functions-changed)
 
@@ -630,8 +637,12 @@ taken, whichever terminal it ended in, so that the functions hear those
 of several terminals in the order they ended.  This is a process filter,
 which only queues: `portal-terminal--run-commands' runs the functions
 once it has returned."
-  (setq portal-terminal--command-queue
-        (nconc portal-terminal--command-queue (portal--terminal-commands)))
+  (when-let* ((taken (portal--terminal-commands)))
+    ;; At the queue's end, without walking a long queue for every record.
+    (if portal-terminal--command-queue
+        (setcdr portal-terminal--command-tail taken)
+      (setq portal-terminal--command-queue taken))
+    (setq portal-terminal--command-tail (last taken)))
   (when (and portal-terminal--command-queue (null portal-terminal--command-state))
     (setq portal-terminal--command-state 'scheduled)
     (run-at-time 0 nil #'portal-terminal--run-commands)))

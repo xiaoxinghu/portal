@@ -356,11 +356,12 @@
         (web (portal--open "web" nil)))
     (unwind-protect
         (progn
-          ;; Not asked for, none is kept.
+          ;; Not listened to, none is kept.
           (should (portal--terminal-paste terminal "unheard" t))
           (should-not (portal--terminal-commands))
-          ;; Asked for every terminal's: in the order they ended.
-          (should (eq (portal--terminal-command-events nil t) t))
+          ;; Those of the terminals listened to, in the order they ended.
+          (should (eq (portal--terminal-command-events terminal t) t))
+          (should (eq (portal--terminal-command-events other t) t))
           (should (portal--terminal-paste terminal "make" t))
           (should (portal--terminal-paste other "ls" t))
           (should (portal--terminal-paste terminal "cc \"é\".c" t))
@@ -370,26 +371,24 @@
                            (:target ,terminal :exit 0 :nanoseconds 1000000
                                     :title "cc \"é\".c"))))
           (should-not (portal--terminal-commands))
-          ;; No longer asked for, those that wait are gone.
+          ;; Listened to no longer, a terminal's that wait are gone, and its
+          ;; later ones are not kept; the other's are.
           (should (portal--terminal-paste terminal "dropped" t))
-          (should (eq (portal--terminal-command-events nil nil) t))
-          (should-not (portal--terminal-commands))
-          ;; Asked for one terminal's, the other's are not kept.
-          (should (eq (portal--terminal-command-events other t) t))
-          (should (portal--terminal-paste terminal "not mine" t))
+          (should (eq (portal--terminal-command-events terminal nil) t))
+          (should (portal--terminal-paste terminal "not kept" t))
           (should (portal--terminal-paste other "mine" t))
           (should (equal (portal--terminal-commands)
                          `((:target ,other :exit 0 :nanoseconds 1000000 :title "mine"))))
           (should (eq (portal--terminal-command-events other nil) t))
           (should (portal--terminal-paste other "no longer" t))
           (should-not (portal--terminal-commands))
-          ;; Only an open terminal can be asked for.
+          ;; Only an open terminal can be listened to.
           (should-error (portal--terminal-command-events web t))
           (should-error (portal--terminal-command-events "terminal:0" t))
           (should (eq (portal--terminal-command-events "terminal:0" nil) t))
+          (should-error (portal--terminal-command-events nil t))
           (should-error (portal--terminal-command-events 3 t))
           (should-error (portal--terminal-commands terminal) :type 'wrong-number-of-arguments))
-      (portal--terminal-command-events nil nil)
       (portal--close terminal)
       (portal--close other)
       (portal--close web))))
