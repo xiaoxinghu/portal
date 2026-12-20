@@ -1007,15 +1007,15 @@ Return its grid as (COLUMNS ROWS)."
                         "com.superlogical.terminal.format"))
                (portal-fake-rex-reports server)))
 
-(ert-deftest portal-rex-gui-a-blocks-last-rows-are-read ()
+(ert-deftest portal-rex-gui-a-blocks-last-lines-are-read ()
   :tags '(:gui)
   (portal-fake-rex-with (server)
     (portal-fake-rex-command server :screen '(:block:fake-1 "\e[H\e[2Jpainted one\r\npainted two\r\n"))
     (portal-rex-gui-tests--showing server
       (let ((block (current-buffer))
-            (reads (lambda (rows text &optional buffer)
+            (reads (lambda (lines text &optional buffer)
                      (portal-rex-gui-tests--wait
-                      (lambda () (equal (portal-terminal-tail rows buffer) text))))))
+                      (lambda () (equal (portal-terminal-tail lines buffer) text))))))
         (portal-fake-rex-take server :stream)
         (funcall reads 5 "painted one\npainted two")
         (portal-fake-rex-command server :output "block:fake-1" :data "streamed three\r\n")

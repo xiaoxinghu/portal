@@ -1047,9 +1047,9 @@ The terminal does not use TRIGGER, so Emacs reads it, and STROKES after it."
            (step (lambda (script)
                    (portal-terminal-test--paste
                     (format "printf '\\033[2J\\033[3J\\033[H'; %s; read -r _" script) t target)))
-           (reads (lambda (rows text)
+           (reads (lambda (lines text)
                     (portal-terminal-test--wait
-                     (lambda () (equal (portal-terminal-tail rows terminal) text))))))
+                     (lambda () (equal (portal-terminal-tail lines terminal) text))))))
       (unwind-protect
           (progn
             ;; A short session: the rows under its text are blank.
@@ -1059,8 +1059,8 @@ The terminal does not use TRIGGER, so Emacs reads it, and STROKES after it."
             ;; A line longer than the terminal is wide is one line, of three rows.
             (portal-terminal-test--paste "next" t)
             (funcall step (format "printf '%%0%dd\\r\\nend\\r\\n' 0" long))
-            (funcall reads 4 (concat (make-string long ?0) "\nend"))
-            (should (equal (portal-terminal-tail 2) (concat (make-string 7 ?0) "\nend")))
+            (funcall reads 2 (concat (make-string long ?0) "\nend"))
+            (should (equal (portal-terminal-tail 1) "end"))
             ;; Scrollback, with a selection, a scroll position and the
             ;; keyboard for the read to leave alone.
             (portal-terminal-test--paste "next" t)
