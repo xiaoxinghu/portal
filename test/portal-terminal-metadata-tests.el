@@ -335,6 +335,13 @@ The New entries, which carry no terminal, are left out."
   "Have COMMAND, a plist as the native module gives one, end in BUFFER's terminal."
   (apply #'portal-fake-native-command (buffer-local-value 'portal-view--target buffer) command))
 
+(defun portal-metadata-test--settle ()
+  "Let the timer run the functions of the commands that ended."
+  (let ((deadline (+ (float-time) 5)))
+    (while (and portal-terminal--command-state (< (float-time) deadline))
+      (accept-process-output nil 0.01))
+    (should-not portal-terminal--command-state)))
+
 (defun portal-metadata-test--listening (&optional buffer)
   "Return what Emacs told the native module about BUFFER's commands, oldest first.
 Each is t to keep them or nil to keep them no longer.  Without BUFFER,
@@ -349,33 +356,29 @@ what it told it about every terminal's."
            (second (portal-metadata-test--open "two/app"))
            (calls nil)
            (record (lambda (command) (push (cons (current-buffer) command) calls)))
+           (titles (lambda () (mapcar (lambda (call) (plist-get (cdr call) :title))
+                                      (reverse calls))))
            (local (lambda (command) (push (list 'local (plist-get command :title)) calls)))
            (debug-on-error nil))
       (unwind-protect
           (progn
             (add-hook 'portal-terminal-command-functions record)
-            ;; In the terminal's buffer, with seconds and nil for what is missing.
+            ;; In the terminal's buffer, with seconds and nil for what is
+            ;; missing, in the order they ended, whichever terminal each
+            ;; ended in: not one terminal's and then the other's.
             (portal-metadata-test--command first :exit 0 :nanoseconds 1500000000 :title "make")
             (portal-metadata-test--command second :nanoseconds 0 :title "")
             (portal-metadata-test--command first :exit 3 :nanoseconds 250000 :title "cc count.c")
+            ;; Not from the process filter, which only queues, but from a
+            ;; timer once it has returned.
+            (should-not calls)
+            (portal-metadata-test--settle)
             (should (equal (reverse calls)
                            (list (cons first '(:exit 0 :duration 1.5 :title "make"))
                                  (cons second '(:exit nil :duration 0.0 :title nil))
                                  (cons first '(:exit 3 :duration 0.00025 :title "cc count.c")))))
-            ;; Several that ended before Emacs read arrive together, in order;
-            ;; the records after the first find none.
-            (setq calls nil)
-            (let ((records nil))
-              (cl-letf (((symbol-function 'portal-fake-native-send)
-                         (lambda (&rest reads) (setq records (append records reads)))))
-                (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title ": one")
-                (portal-metadata-test--command first :exit 1 :nanoseconds 2 :title ": two"))
-              (portal-fake-native-send (string-join records)))
-            (should (equal (mapcar (lambda (call) (plist-get (cdr call) :title)) (reverse calls))
-                           '(": one" ": two")))
-            ;; Those of several terminals too: the first record's reader takes
-            ;; them all, so a function hears them in the order they ended, not
-            ;; one terminal's and then the other's.
+            ;; Several whose records Emacs read together: the first record
+            ;; takes them all, and the others find none.
             (setq calls nil)
             (let ((records nil))
               (cl-letf (((symbol-function 'portal-fake-native-send)
@@ -384,29 +387,31 @@ what it told it about every terminal's."
                 (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "b")
                 (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "c"))
               (portal-fake-native-send (string-join records)))
+            (portal-metadata-test--settle)
             (should (equal (mapcar (lambda (call) (cons (car call) (plist-get (cdr call) :title)))
                                    (reverse calls))
                            (list (cons first "a") (cons second "b") (cons first "c"))))
-            ;; A function that lets Emacs read from the module meanwhile, as
-            ;; `accept-process-output' does, hears of what came then after
-            ;; what was already waiting.
+            ;; A function may wait for process output, as a prompt would.
+            ;; What ends meanwhile is run after what was already waiting,
+            ;; by the same run, never inside the function.
             (setq calls nil)
-            (let ((reader (lambda (command)
-                            (when (equal (plist-get command :title) "first")
-                              (portal-metadata-test--command
-                               second :exit 0 :nanoseconds 1 :title "came meanwhile"))))
-                  (records nil))
+            (let* ((depth 0) (deepest 0)
+                   (reader (lambda (command)
+                             (cl-incf depth)
+                             (setq deepest (max deepest depth))
+                             (when (equal (plist-get command :title) "first")
+                               (portal-metadata-test--command
+                                second :exit 0 :nanoseconds 1 :title "came meanwhile")
+                               (accept-process-output nil 0.05))
+                             (cl-decf depth))))
               (add-hook 'portal-terminal-command-functions reader)
               (unwind-protect
                   (progn
-                    (cl-letf (((symbol-function 'portal-fake-native-send)
-                               (lambda (&rest reads) (setq records (append records reads)))))
-                      (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "first")
-                      (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "waiting"))
-                    (portal-fake-native-send (string-join records))
-                    (should (equal (mapcar (lambda (call) (plist-get (cdr call) :title))
-                                           (reverse calls))
-                                   '("first" "waiting" "came meanwhile"))))
+                    (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "first")
+                    (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "waiting")
+                    (portal-metadata-test--settle)
+                    (should (equal (funcall titles) '("first" "waiting" "came meanwhile")))
+                    (should (= deepest 1)))
                 (remove-hook 'portal-terminal-command-functions reader)))
             ;; A function of one terminal's buffer hears only that terminal.
             (setq calls nil)
@@ -415,40 +420,48 @@ what it told it about every terminal's."
               (add-hook 'portal-terminal-command-functions local nil t))
             (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "elsewhere")
             (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "here")
+            (portal-metadata-test--settle)
             (should (equal calls '((local "here"))))
-            (with-current-buffer second
-              (remove-hook 'portal-terminal-command-functions local t))
-            ;; A function that fails loses nothing but its own command.
+            ;; A function that fails costs the others nothing: those after
+            ;; it hear of the same command, its buffer's own and those for
+            ;; every terminal, and all of them of the next.
             (setq calls nil)
             (let ((fragile (lambda (command)
-                             (when (equal (plist-get command :title) "bad") (error "No"))
-                             (push (plist-get command :title) calls)))
-                  (records nil))
-              (add-hook 'portal-terminal-command-functions fragile)
+                             (push (list 'fragile (plist-get command :title)) calls)
+                             (when (equal (plist-get command :title) "bad") (error "No")))))
+              (add-hook 'portal-terminal-command-functions record)
+              (with-current-buffer second
+                (add-hook 'portal-terminal-command-functions fragile nil t))
               (unwind-protect
                   (progn
-                    (cl-letf (((symbol-function 'portal-fake-native-send)
-                               (lambda (&rest reads) (setq records (append records reads)))))
-                      (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "bad")
-                      (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "good"))
-                    (portal-fake-native-send (string-join records))
-                    (should (equal calls '("good"))))
-                (remove-hook 'portal-terminal-command-functions fragile)))
-            ;; One that kills its terminal's buffer ends that terminal's reports.
+                    (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "bad")
+                    (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "good")
+                    (portal-metadata-test--settle)
+                    (should (equal (reverse calls)
+                                   `((fragile "bad") (local "bad")
+                                     (,second :exit 0 :duration 1e-09 :title "bad")
+                                     (fragile "good") (local "good")
+                                     (,second :exit 0 :duration 1e-09 :title "good")))))
+                (remove-hook 'portal-terminal-command-functions record)
+                (with-current-buffer second
+                  (remove-hook 'portal-terminal-command-functions fragile t))))
+            (with-current-buffer second
+              (remove-hook 'portal-terminal-command-functions local t))
+            ;; One that kills its terminal's buffer ends that terminal's
+            ;; reports, and no other's.
             (setq calls nil)
             (let ((killer (lambda (command)
                             (push (plist-get command :title) calls)
-                            (kill-buffer (current-buffer))))
-                  (records nil))
+                            (when (equal (plist-get command :title) "last")
+                              (kill-buffer (current-buffer))))))
               (add-hook 'portal-terminal-command-functions killer)
               (unwind-protect
                   (progn
-                    (cl-letf (((symbol-function 'portal-fake-native-send)
-                               (lambda (&rest reads) (setq records (append records reads)))))
-                      (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "last")
-                      (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "late"))
-                    (portal-fake-native-send (string-join records))
-                    (should (equal calls '("last")))
+                    (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "last")
+                    (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "late")
+                    (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "other")
+                    (portal-metadata-test--settle)
+                    (should (equal (reverse calls) '("last" "other")))
                     (should-not (buffer-live-p second)))
                 (remove-hook 'portal-terminal-command-functions killer))))
         (remove-hook 'portal-terminal-command-functions record)))))
@@ -470,6 +483,7 @@ what it told it about every terminal's."
             (add-hook 'portal-terminal-command-functions #'ignore)
             (should (equal (portal-metadata-test--listening) '(t)))
             (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "heard")
+            (portal-metadata-test--settle)
             (should (equal calls '("heard")))
             (remove-hook 'portal-terminal-command-functions #'ignore)
             (should (equal (portal-metadata-test--listening) '(t)))
@@ -498,6 +512,7 @@ what it told it about every terminal's."
                 (add-hook 'portal-terminal-command-functions #'ignore)
                 (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "in time"))
               (portal-fake-native-send (string-join records)))
+            (portal-metadata-test--settle)
             (should (equal (reverse calls) '("asked for" "in time")))
             (should (equal (portal-metadata-test--listening first) '(t)))
             (remove-hook 'portal-terminal-command-functions #'ignore)
@@ -521,6 +536,7 @@ what it told it about every terminal's."
                 (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "nobody's")
                 (add-hook 'portal-terminal-command-functions record))
               (portal-fake-native-send (string-join records)))
+            (portal-metadata-test--settle)
             (should-not calls)
             (remove-hook 'portal-terminal-command-functions record)
             ;; A terminal whose mode hook adds its own function is heard
@@ -531,6 +547,7 @@ what it told it about every terminal's."
                    (third (portal-metadata-test--open "loose")))
               (should (equal (portal-metadata-test--listening third) '(t)))
               (portal-metadata-test--command third :exit 0 :nanoseconds 1 :title "mine")
+              (portal-metadata-test--settle)
               (should (equal calls '("mine")))
               (kill-buffer third)))
         (remove-hook 'portal-terminal-command-functions record)

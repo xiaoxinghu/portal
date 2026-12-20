@@ -556,10 +556,10 @@ argument, in one terminal's buffer.  Portal asks a terminal for its
 commands only while a function would hear of them, one for every
 terminal or one of that terminal's buffer: a command that ended in a
 terminal nobody listened to is never reported, whoever listens later.
-The functions run from a process filter, when Emacs next reads from the
-native module: they must not prompt, and a slow one delays every native
-view.  An error in one is shown as a message, and later commands are
-still reported.")
+The functions run from a timer, once Emacs has read from the native
+module, so they may prompt or wait for process output; a command that
+ends meanwhile waits its turn.  An error in one is shown as a message:
+the other functions still hear of that command, and of later ones.")
 
 (defvar portal-terminal--command-listening nil
   "Whether the native module was last told to keep every terminal's commands.
@@ -571,8 +571,9 @@ It is, while the buffer's own value of `portal-terminal-command-functions'
 holds a function; nil otherwise.")
 (defvar portal-terminal--command-queue nil
   "Commands taken from the native module and not yet run, oldest first.")
-(defvar portal-terminal--command-running nil
-  "Non-nil while `portal-terminal--commands' runs the functions.")
+(defvar portal-terminal--command-state nil
+  "How the run of `portal-terminal-command-functions' stands.
+nil, `scheduled' once a timer is to run them, or `running'.")
 
 (defun portal-terminal--hook-functions-p (value)
   "Return t if VALUE, the value of a hook, holds a function."
@@ -623,29 +624,47 @@ take: its default for a nil WHERE, or its value in the buffer WHERE."
                       #'portal-terminal--command-functions-changed)
 
 (defun portal-terminal--commands (&rest _)
-  "Run `portal-terminal-command-functions' for each command that ended.
+  "Take the commands that ended, and have a timer run their functions.
 On the native module's `command' record.  Every command that waits is
 taken, whichever terminal it ended in, so that the functions hear those
-of several terminals in the order they ended; each is run in its
-terminal's buffer.  A function that lets Emacs read from the module, as
-`accept-process-output' does, brings this here again: what that call
-takes waits behind what this one still has to run."
+of several terminals in the order they ended.  This is a process filter,
+which only queues: `portal-terminal--run-commands' runs the functions
+once it has returned."
   (setq portal-terminal--command-queue
         (nconc portal-terminal--command-queue (portal--terminal-commands)))
-  (unless portal-terminal--command-running
-    (let ((portal-terminal--command-running t))
+  (when (and portal-terminal--command-queue (null portal-terminal--command-state))
+    (setq portal-terminal--command-state 'scheduled)
+    (run-at-time 0 nil #'portal-terminal--run-commands)))
+
+(defun portal-terminal--run-commands ()
+  "Run `portal-terminal-command-functions' for each command taken, oldest first.
+Each in its terminal's buffer, and one command at a time: commands taken
+while a function waits, as for process output, wait behind those taken
+before, and are run by this call too.  An error in a function is only
+reported, so that the other functions and the later commands are run."
+  (setq portal-terminal--command-state 'running)
+  (unwind-protect
       (while portal-terminal--command-queue
         (let ((command (pop portal-terminal--command-queue)))
-          ;; A function may have closed the terminal of a later one.
+          ;; The terminal may have closed since, as by an earlier function.
           (when-let* ((buffer (portal-view--target-buffer (plist-get command :target))))
             (with-current-buffer buffer
-              (let ((title (plist-get command :title)))
-                (with-demoted-errors "Portal terminal command: %S"
-                  (run-hook-with-args
-                   'portal-terminal-command-functions
-                   (list :exit (plist-get command :exit)
-                         :duration (/ (plist-get command :nanoseconds) 1e9)
-                         :title (and (stringp title) (not (string-empty-p title)) title))))))))))))
+              (let* ((title (plist-get command :title))
+                     (ended (list :exit (plist-get command :exit)
+                                  :duration (/ (plist-get command :nanoseconds) 1e9)
+                                  :title (and (stringp title) (not (string-empty-p title))
+                                              title))))
+                (run-hook-wrapped
+                 'portal-terminal-command-functions
+                 (lambda (function)
+                   (with-demoted-errors "Portal terminal command: %S"
+                     (funcall function ended))
+                   nil)))))))
+    (setq portal-terminal--command-state nil)
+    ;; Left by a function that exited some other way: a later run has them.
+    (when portal-terminal--command-queue
+      (setq portal-terminal--command-state 'scheduled)
+      (run-at-time 0 nil #'portal-terminal--run-commands))))
 
 (setf (alist-get "command" portal-view-record-handlers nil nil #'equal)
       #'portal-terminal--commands)

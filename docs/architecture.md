@@ -198,10 +198,12 @@ output may be a replay. Each kept command waits in the core, with one
 none replaces another. On a record `portal--terminal-commands` hands over
 every command that waits, oldest first, whichever terminal each ended in,
 so those of several terminals reach Lisp in the order they ended, and a
-later record may find none left. Lisp runs the functions for one command
-at a time: when one of them lets Emacs read the pipe again, what arrives
-then waits behind what was already taken. Closing a view drops what waits
-for it and ends the listening to it.
+later record may find none left. The record's handler only queues them,
+as [the pipe's](#notification-pipe) filter asks of every handler; a timer
+runs the functions once the filter has returned, for one command at a
+time, so a function may wait for process output and what arrives then
+waits behind what was already taken. Closing a view drops what waits for
+it and ends the listening to it.
 [The terminal guide](terminals.md#when-a-command-ends) says what Lisp makes
 of them.
 
