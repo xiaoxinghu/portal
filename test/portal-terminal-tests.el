@@ -1033,6 +1033,69 @@ The terminal does not use TRIGGER, so Emacs reads it, and STROKES after it."
          (lambda () (/= index (plist-get (portal--inspect target) :search-index)))))
       (portal--terminal-find target ""))))
 
+;; `portal-terminal-tail' on a real terminal.  Each step clears the screen
+;; and its scrollback and ends in `read', so no prompt follows the text.
+(ert-deftest portal-terminal-tail-reads-a-shown-and-a-hidden-terminal ()
+  :tags '(:gui)
+  (skip-unless (fboundp 'portal-test-native-key))
+  (portal-terminal-test--session
+    (let* ((terminal (current-buffer))
+           (target (portal-view-target))
+           (columns (plist-get (portal--inspect target) :columns))
+           (long (+ (* 2 columns) 7))
+           (clipboard (gui-get-selection 'CLIPBOARD 'STRING))
+           (step (lambda (script)
+                   (portal-terminal-test--paste
+                    (format "printf '\\033[2J\\033[3J\\033[H'; %s; read -r _" script) t target)))
+           (reads (lambda (lines text)
+                    (portal-terminal-test--wait
+                     (lambda () (equal (portal-terminal-tail lines terminal) text))))))
+      (unwind-protect
+          (progn
+            ;; A short session: the rows under its text are blank.
+            (funcall step "printf 'short one\\r\\n\\r\\nshort three\\r\\n'")
+            (funcall reads 5 "short one\n\nshort three")
+            (should (equal (portal-terminal-tail 1) "short three"))
+            ;; A line longer than the terminal is wide is one line, of three rows.
+            (portal-terminal-test--paste "next" t)
+            (funcall step (format "printf '%%0%dd\\r\\nend\\r\\n' 0" long))
+            (funcall reads 2 (concat (make-string long ?0) "\nend"))
+            (should (equal (portal-terminal-tail 1) "end"))
+            ;; Scrollback, with a selection, a scroll position and the
+            ;; keyboard for the read to leave alone.
+            (portal-terminal-test--paste "next" t)
+            (funcall step "for i in $(seq 1 200); do echo row-$i; done")
+            (funcall reads 3 "row-198\nrow-199\nrow-200")
+            (should (string-search "row-1\n" (portal--terminal-text target)))
+            (portal--terminal-scroll target 0 nil)
+            (portal-terminal-test--wait
+             (lambda () (zerop (plist-get (portal--inspect target) :offset))))
+            (portal-terminal-focus)
+            (should (plist-get (portal--inspect target) :focused))
+            (should (equal (portal-terminal-tail 200)
+                           (mapconcat (lambda (i) (format "row-%d" i)) (number-sequence 1 200) "\n")))
+            (should (equal (portal-terminal-tail 3) "row-198\nrow-199\nrow-200"))
+            (accept-process-output nil 0.2)
+            (should (zerop (plist-get (portal--inspect target) :offset)))
+            (should (plist-get (portal--inspect target) :focused))
+            (gui-set-selection 'CLIPBOARD "nothing copied")
+            (should (portal-test-native-key 8 (ash 1 20) "c"))
+            (portal-terminal-test--wait
+             (lambda () (let ((copied (gui-get-selection 'CLIPBOARD 'STRING)))
+                          (and (string-search "row-1\n" copied)
+                               (string-search "row-200" copied)))))
+            ;; Hidden, it is read as it is by now: Portal is told of no
+            ;; row that arrives while nothing draws.
+            (portal-input-unfocus)
+            (switch-to-buffer (get-buffer-create "*scratch*"))
+            (redisplay t)
+            (should-not (plist-get (portal--inspect target) :visible))
+            (portal-terminal-test--paste "next" t target)
+            (funcall step "for i in $(seq 1 300); do echo hidden-$i; done")
+            (funcall reads 2 "hidden-299\nhidden-300")
+            (should-not (plist-get (portal--inspect target) :visible)))
+        (gui-set-selection 'CLIPBOARD clipboard)))))
+
 (ert-deftest portal-terminal-copy-and-find-from-live-view ()
   :tags '(:gui)
   (portal-terminal-test--session

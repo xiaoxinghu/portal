@@ -231,6 +231,25 @@ These are only facts: titles are program-set, not process names; `:program` is
 an executable path, the shell's at a prompt, or nil until one is known; live
 shells may be busy or idle.
 
+`(portal-terminal-tail LINES BUFFER)` returns the last LINES lines of a
+terminal's text, for a package that follows what a terminal prints. The lines
+end at the last one with text, not at the bottom of the screen, so a short
+session reads back as its text rather than as the blank rows under it, and
+they reach into the scrollback. A line is a row, or the rows of one
+soft-wrapped line joined, so it can be longer than the terminal is wide: bound
+what you keep by characters. A blank row among the lines is an empty line, and
+the blanks that end a line are left out. The terminal may be shown or hidden,
+one of Portal's own or a Rex block, and reading changes nothing: not the
+selection, the scroll position or who has the keyboard. The text is the
+screen's at one moment of the call, as Ghostty holds it, so the newest output
+is in it, whatever Portal was last told of the screen's size: a hidden
+terminal draws nothing, and Portal hears of its new rows only once it is shown
+again. While a full-screen program runs, it is that program's screen. The
+function returns "" for a terminal with no text and nil for a buffer with no
+terminal to read: one that is not a terminal's, a Rex block's before a window
+first shows it, and any terminal's once its view has closed. A terminal whose
+program exited keeps its text while its view stays.
+
 The buffer of a [Rex block](rex.md#a-buffer-for-every-block) is a terminal
 too, from the moment Emacs connects, whether or not a window has shown it
 yet: it is listed, chosen and cycled to like the others, and showing it

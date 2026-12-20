@@ -1010,6 +1010,7 @@ programs in its terminals are for.
 | Change sessions | `portal-rex-session-create`, `portal-rex-session-rename`, `portal-rex-session-destroy` |
 | Start a program | `portal-rex-start` |
 | Know a terminal | `portal-terminal-buffers`, `portal-terminal-metadata` |
+| Read what it shows | `portal-terminal-tail` |
 | Know what its program is doing | The metadata's `:status`, `portal-rex-status-functions`, `portal-rex-waiting-buffers` |
 | Show one, rename it, end it | `portal-terminal-select`, `portal-terminal-rename` in its buffer, `kill-buffer` |
 

@@ -5,6 +5,7 @@
 (require 'face-remap)
 (require 'json)
 (require 'seq)
+(require 'subr-x)
 
 (defgroup portal-terminal nil
   "Native Ghostty terminals in Emacs panes."
@@ -17,6 +18,8 @@
 (declare-function portal--terminal-opacity "portal-terminal" (opacity))
 (declare-function portal--terminal-text-size "portal-terminal" (target points))
 (declare-function portal--terminal-themes "portal-terminal" ())
+(declare-function portal--terminal-grid "portal-terminal" (target))
+(declare-function portal--terminal-cells "portal-terminal" (target columns first last))
 (declare-function portal--inspect "portal-view" (target))
 
 (defvar-local portal-terminal--last-buffer nil)
@@ -332,6 +335,137 @@ for a program that is idle or says nothing.
               :program portal-terminal--program :progress portal-terminal--progress
               :exited portal-terminal--exited :quick (and portal-terminal--quick-root t)
               :status portal-terminal--status)))))
+
+;; Reading a terminal's text.  A row number counts from the oldest row the
+;; terminal keeps, its scrollback included, as a copy cursor's cell does.
+(defconst portal-terminal--far-row (1- (ash 1 31))
+  "A row past the end of any screen, which Ghostty reads as its last row.")
+
+(defun portal-terminal--rows (target columns first &optional last)
+  "Return the text of TARGET's rows FIRST through LAST, at width COLUMNS.
+LAST defaults to the last row of the screen as it is when Ghostty reads,
+whatever Portal was last told of its size.  One call is one read, of
+the screen at one moment.  Ghostty joins soft-wrapped rows, writes a
+newline for each other row that a row with text follows, and nothing
+for the blank rows after the last text."
+  (portal--terminal-cells target columns (* first columns)
+                          (+ (* (or last portal-terminal--far-row) columns) columns -1)))
+
+(defun portal-terminal--one-line-p (target columns row)
+  "Return non-nil if TARGET's text from ROW on is one line or none.
+That holds from the row its last line of text starts in, and for no row
+before it.  A read of the rows near ROW says so when a second line is
+among them, and only otherwise is the text read to the end of the
+screen, however far that is."
+  (not (or (string-search "\n" (portal-terminal--rows
+                                target columns row (min portal-terminal--far-row (+ row 64))))
+           (string-search "\n" (portal-terminal--rows target columns row)))))
+
+(defun portal-terminal--last-line (target columns hint)
+  "Return the row of TARGET that its last line of text starts in.
+That is row 0 for a screen without text.  It is the first row that
+`portal-terminal--one-line-p' holds for, so the search needs no count
+of the rows: it starts at HINT, a guess, doubles its step away from it
+and halves back.  Each answer was right when it was read, so on a
+screen that changes meanwhile the row is still one of the screen's."
+  (let ((row (min (max hint 0) portal-terminal--far-row))
+        (low -1) (high nil) (step 1))
+    (if (portal-terminal--one-line-p target columns row)
+        (progn
+          (setq high row)
+          (while (and (> high 0) (= low -1))
+            (let ((probe (max 0 (- high step))))
+              (if (portal-terminal--one-line-p target columns probe)
+                  (setq high probe step (* 2 step))
+                (setq low probe)))))
+      (setq low row)
+      (while (not high)
+        (let ((probe (min portal-terminal--far-row (+ low step))))
+          (if (portal-terminal--one-line-p target columns probe)
+              (setq high probe)
+            (setq low probe step (* 2 step))))))
+    (while (> (- high low) 1)
+      (let ((middle (+ low (/ (- high low) 2))))
+        (if (portal-terminal--one-line-p target columns middle)
+            (setq high middle)
+          (setq low middle))))
+    high))
+
+(defun portal-terminal--last-lines (text lines)
+  "Return the last LINES lines of TEXT, or nil if no line comes before them."
+  (let ((start (length text)))
+    (while (and start (> lines 0))
+      (setq start (cl-position ?\n text :from-end t :end start)
+            lines (1- lines)))
+    (and start (substring text (1+ start)))))
+
+(defun portal-terminal--trimmed (text)
+  "Return TEXT without the blanks that end its lines or the lines that end it.
+Each run of blanks is passed over once: a line may be a run as long
+as the scrollback, with text after it."
+  (with-temp-buffer
+    (insert text)
+    (goto-char (point-min))
+    (while (not (eobp))
+      (end-of-line)
+      (delete-region (point) (progn (skip-chars-backward " \t") (point)))
+      (forward-line 1))
+    (skip-chars-backward "\n")
+    (buffer-substring (point-min) (point))))
+
+(defun portal-terminal--tail (target lines)
+  "Return the last LINES lines of TARGET's text, or nil if TARGET is gone.
+The text is one read's, from a row before those lines to the end of
+the screen.  A read that holds no line before them may start within
+the first of them, so the next starts twice as far back."
+  (pcase (ignore-errors (portal--terminal-grid target))
+    ('nil nil)
+    ((and `(,columns ,height ,top ,total) (guard (> columns 0)))
+     (let ((line (portal-terminal--last-line target columns (1- (max (+ top height) total))))
+           (span lines) start text tail)
+       (while (progn
+                (setq start (max 0 (- line span))
+                      text (portal-terminal--trimmed
+                            (portal-terminal--rows target columns start))
+                      tail (portal-terminal--last-lines text lines))
+                (not (or tail (zerop start))))
+         (setq span (* 2 span)))
+       (or tail text)))
+    (_ "")))
+
+(defun portal-terminal-tail (lines &optional buffer)
+  "Return the last LINES lines of the text of terminal BUFFER, or nil.
+BUFFER defaults to the current buffer.  The lines end at the last one
+with text, not at the bottom of the screen, so a short session reads
+back as its text and not as the blank rows under it; they reach into
+the scrollback, and are fewer when the terminal holds fewer.  A line
+is a row, or the rows of one soft-wrapped line joined, so it may be
+longer than the terminal is wide, and a blank row among the lines is
+an empty line.  The blanks that end a line are left out.  A terminal
+with no text gives \"\".
+
+The terminal may be shown or hidden, one of Portal's own or a Rex
+block.  Reading changes nothing: not the selection, the scroll
+position or who has the keyboard.  The text is the screen's at one
+moment of the call, as Ghostty holds it, so the newest output is in it
+even when Portal's own count of the rows trails the screen, and what
+arrives during the call cannot mix two states of the screen.  With a
+full-screen program running it is that program's screen.
+
+Return nil when BUFFER has no terminal to read: it is not a terminal's
+buffer, its view has not opened yet, as a Rex block's has not until a
+window first shows it, or its view has closed, which takes its program.
+A terminal whose program exited keeps its last text while its view
+stays."
+  (cl-check-type lines (integer 1 *))
+  (let* ((buffer (or buffer (current-buffer)))
+         (target (and (buffer-live-p buffer)
+                      (buffer-local-value 'portal-view--target buffer))))
+    (when (string-prefix-p "terminal:" (or target ""))
+      ;; A resize between the grid and a read fails the read: once is chance.
+      (condition-case nil
+          (portal-terminal--tail target lines)
+        (error (portal-terminal--tail target lines))))))
 
 (defun portal-terminal--program-name (program)
   "Return a short display name for foreground PROGRAM, or nil.
