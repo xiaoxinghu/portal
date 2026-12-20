@@ -233,7 +233,25 @@ Batch Emacs formats no mode line; the graphical tests read the real one."
               (portal-fake-native-post target (json-serialize (list :type "loaded" :json portal-excalidraw-test--scene)))
               (portal-fake-native-send (format "bridge %s\n" target))
               (should portal-excalidraw--ready)
-              (should (string-match-p "base64,AAAA" (buffer-string))))
+              (should (string-match-p "base64,AAAA" (buffer-string)))
+              ;; No pane shows a still of the drawing, so none was taken.
+              (should-not (portal-fake-native-calls 'portal--still))
+              ;; A pane that does has one taken when it appears, and again
+              ;; when the app has drawn the drawing: the page had finished
+              ;; loading before it was sent one.
+              (let ((portal-view-stills t)
+                    (portal-view--stills-refused nil))
+                (set-window-buffer (split-window-right) buffer)
+                (portal-view-sync)
+                (should (= (length (portal-fake-native-calls 'portal--still)) 1))
+                (portal-fake-native-post target (json-serialize (list :type "loaded" :json portal-excalidraw-test--scene)))
+                (portal-fake-native-send (format "bridge %s\n" target))
+                (should (= (length (portal-fake-native-calls 'portal--still)) 2))
+                (should (cl-every #'cadr (portal-fake-native-calls 'portal--still)))
+                ;; Its other messages take none.
+                (portal-fake-native-post target (json-serialize (list :type "change" :json portal-excalidraw-test--scene)))
+                (portal-fake-native-send (format "bridge %s\n" target))
+                (should (= (length (portal-fake-native-calls 'portal--still)) 2))))
           (with-current-buffer buffer
             (setq portal-excalidraw--ready nil)
             (set-buffer-modified-p nil))

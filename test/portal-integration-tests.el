@@ -121,6 +121,9 @@ its field.  Wait for that, as a person's next key would."
 (defvar portal-view--still-opacity)
 (defvar portal-view--window)
 (defvar portal-view--closed-text)
+(defvar portal-excalidraw--ready)
+(declare-function portal-excalidraw--wait "portal-excalidraw" (predicate))
+(declare-function portal-excalidraw--close "portal-excalidraw" ())
 (declare-function portal-view--background "portal-view" (frame))
 (declare-function portal-view--with-frame-title "portal-view" (frame function))
 
@@ -286,23 +289,53 @@ view may not have drawn COLOR, (R G B), by the first.  Return the pane."
 
 (ert-deftest portal-integration-a-pane-shows-a-still-above-its-drawings-text ()
   :tags '(:gui)
-  (skip-unless (fboundp 'portal-test-drawn-color))
-  ;; A drawing of one red rectangle, larger than any pane.
-  (portal-excalidraw-gui--drawing
-      (list (list :id "red" :type "rectangle" :x -4000 :y -4000 :width 8000 :height 8000
-                  :angle 0 :strokeColor "#ff0000" :backgroundColor "#ff0000" :fillStyle "solid"
-                  :strokeWidth 1 :strokeStyle "solid" :roughness 0 :opacity 100 :groupIds []
-                  :frameId :null :roundness :null :seed 1 :version 1 :versionNonce 1
-                  :isDeleted :false :boundElements :null :updated 1 :link :null :locked :false))
-      nil
-    ;; Its buffer holds the drawing's text, which a pane split from the
-    ;; view's shows the end of; the still is at the start, and the pane
-    ;; goes there to show it.
-    (goto-char (point-max))
-    (let ((pane (portal-integration-test--still-of-a-new-pane '(255 0 0))))
-      (should (= (window-start pane) (point-min)))
-      (should (string-prefix-p "{" (buffer-string)))
-      (should-not portal-view--closed-text))))
+  (skip-unless (and (eq window-system 'ns) (fboundp 'portal-test-drawn-color)))
+  (let ((directory (make-temp-file "portal-drawing-still-" t))
+        document)
+    (save-window-excursion
+      (unwind-protect
+          (let ((file (expand-file-name "drawing.excalidraw" directory)))
+            ;; A drawing of one red rectangle, larger than any pane.
+            (portal-excalidraw-gui--write
+             file
+             (list (list :id "red" :type "rectangle" :x -4000 :y -4000 :width 8000 :height 8000
+                         :angle 0 :strokeColor "#ff0000" :backgroundColor "#ff0000"
+                         :fillStyle "solid" :strokeWidth 1 :strokeStyle "solid" :roughness 0
+                         :opacity 100 :groupIds [] :frameId :null :roundness :null :seed 1
+                         :version 1 :versionNonce 1 :isDeleted :false :boundElements :null
+                         :updated 1 :link :null :locked :false)))
+            (delete-other-windows)
+            (find-file file)
+            (setq document (current-buffer))
+            ;; A pane shows the drawing's buffer while its page still loads.
+            ;; The page finishes loading before it has the drawing, and the
+            ;; still from then is of an empty editor.
+            (let ((pane (split-window-right)))
+              (portal-view-sync)
+              (should-not portal-excalidraw--ready)
+              (portal-excalidraw--wait (lambda () portal-excalidraw--ready))
+              ;; With the drawing on the canvas the pane shows it, though no
+              ;; pane appeared and the view never moved.  The buffer holds
+              ;; the drawing's text, and the still is above it.
+              (portal-terminal-test--wait
+               (lambda () (ignore-error ert-test-failed
+                            (portal-integration-test--still pane '(255 0 0)))))
+              (should-not portal-view--closed-text)
+              (should (string-prefix-p "{" (buffer-string))))
+            ;; A pane split from the view's shows the end of the text, where
+            ;; point is; it goes to the start, where the still is.
+            (delete-other-windows)
+            (goto-char (point-max))
+            (let ((pane (split-window-right)))
+              (portal-view-sync)
+              (portal-integration-test--still pane '(255 0 0))
+              (should (= (window-start pane) (point-min)))))
+        (when (buffer-live-p document)
+          (with-current-buffer document
+            (portal-excalidraw--close)
+            (set-buffer-modified-p nil)
+            (kill-buffer document)))
+        (delete-directory directory t)))))
 
 (defun portal-integration-test--read-pid (receipt)
   "Wait until RECEIPT holds a full PID line and return it as a number."

@@ -915,8 +915,10 @@ Portal takes the still at three moments and at no other, never on a timer:
 - when a pane that shows the placard appears, as after a split;
 - when the view moves to another pane, as `RET` or a click on the placard
   moves it;
-- when the view's page finishes a load, for a page, a Markdown preview or a
-  drawing. A page that is still loading has no still until then.
+- when the view's page finishes a load, for a page or a Markdown preview. A
+  page that is still loading has no still until then. A drawing's page has
+  finished loading before it has the drawing, so its still is taken when
+  the drawing is on the canvas.
 
 Each pane fits the still to itself: no larger than the view was, and no
 larger than the room under the placard, with its proportions kept. A pane

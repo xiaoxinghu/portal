@@ -108,9 +108,10 @@ and fitted to the pane.  A buffer with text of its own, a drawing's,
 shows the still above that text, and the pane goes to the buffer's start
 when its still first shows.  The still is a picture, not a second
 view: it is taken when such a pane appears, when the view moves to
-another pane and when the view's page finishes loading, and stays as it
-is until the next of those.  Changes with `setopt' or Customize apply to
-open views.  Portal takes stills on macOS only so far."
+another pane and when the view's page finishes loading, a drawing's
+when its app has drawn it, and stays as it is until the next of those.
+Changes with `setopt' or Customize apply to open views.  Portal takes
+stills on macOS only so far."
   :type 'boolean
   :set (lambda (symbol value)
          (set-default symbol value)
@@ -555,8 +556,9 @@ Those panes are the ones of `portal-view--showing' other than the view's,
 and none while the view is in no pane or `portal-view-stills' is nil.
 Each gets an overlay of its own, fitted again when its size changes and
 deleted with it.  A still is asked of the module when such a pane appears
-and when the view MOVED, and at no other time; when the last of them
-goes, the module is told to take none and the still is dropped."
+and when the view MOVED, and besides that by `portal-view-retake-still'
+alone; when the last of them goes, the module is told to take none and
+the still is dropped."
   (let* ((panes (and portal-view-stills (not portal-view--stills-refused)
                      portal-view--target portal-view--window
                      (remq portal-view--window portal-view--showing)))
@@ -587,6 +589,15 @@ goes, the module is told to take none and the still is dropped."
         (setq portal-view--stills-wanted nil)
         (ignore-errors (portal--still portal-view--target nil)))
       (setq portal-view--still nil))))
+
+(defun portal-view-retake-still ()
+  "Take the current buffer's still again, if any pane shows one.
+For a view whose picture changes all at once without its page loading,
+as a drawing's does when its app has drawn the document Emacs sent it:
+the still taken when the page finished loading shows the app before
+that.  It is not for following a view as it changes."
+  (when (and portal-view--still-panes portal-view--stills-wanted)
+    (portal-view--ask-for-still (window-frame (caar portal-view--still-panes)))))
 
 (defun portal-view--ask-for-still (frame)
   "Ask the module for a still of the current buffer's view, now.

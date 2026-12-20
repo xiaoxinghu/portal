@@ -766,7 +766,11 @@ macOS. Linux's primitive fails, and `portal-view.el` asks no more after a
 refusal.
 
 `portal-view.el` asks when a pane showing the buffer without the view
-appears and when the view moves, and shows the still in each such pane as
+appears and when the view moves. A hosted app that draws its document
+only after its page has loaded asks once more then, with
+`portal-view-retake-still`: a drawing's app has the drawing from Emacs
+after WebKit's load ended, so the still from that moment shows an empty
+editor. `portal-view.el` shows the still in each such pane as
 an image in an empty overlay of that pane's own: at the buffer's end under
 a placard, at its start above a buffer's own text, where the pane goes
 the first time it has a still to show. `:max-width` and
