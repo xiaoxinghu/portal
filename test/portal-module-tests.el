@@ -18,6 +18,7 @@
 (defconst portal-module-tests--exports
   '((portal--open 2 . 2) (portal--place 3 . 3) (portal--hide 1 . 1) (portal--close 1 . 1)
     (portal--inspect 1 . 1) (portal--drawn 0 . 0) (portal--channel 1 . 1)
+    (portal--still 2 . 3) (portal--still-data 1 . 1)
     (portal--web-load 2 . 2) (portal--web-send 2 . 2) (portal--web-receive 1 . 1)
     (portal--web-appearance 1 . 1) (portal--web-opacity 1 . 1) (portal--web-go 2 . 2) (portal--web-download-directory 1 . 1)
     (portal--web-find 4 . 4) (portal--web-zoom 2 . 2) (portal--web-print 1 . 2)
@@ -661,6 +662,37 @@
     (while (not (string-suffix-p suffix (process-get process :received)))
       (accept-process-output process 0.05)))
   (process-get process :received))
+
+(ert-deftest portal-module-takes-a-still-as-bytes ()
+  (let ((target (portal--open "terminal" (list :directory "/tmp" :still (string ?P 0 ?é ?G))))
+        (plain (portal--open "terminal" '(:directory "/tmp"))))
+    (unwind-protect
+        (progn
+          ;; Nothing waits until one is asked for, with a color and an opacity.
+          (should-not (portal--still-data target))
+          (dolist (arguments `((,target #x102030) (,target #x102030 nil) (,target #x1000000 0.45)
+                               (,target -1 0.45) (,target "white" 0.45) (,target #x102030 2)
+                               (,target #x102030 "half") ("terminal:999" #x102030 0.45)
+                               (nil #x102030 0.45)))
+            (should-error (apply #'portal--still arguments)))
+          (should-not (portal--still-data target))
+          (should (eq (portal--still target #x102030 0.45) t))
+          (should (equal (plist-get (portal--inspect target) :still-background)
+                         #x102030))
+          ;; The still is the bytes the platform gave, a zero among them, once.
+          (let ((data (portal--still-data target)))
+            (should-not (multibyte-string-p data))
+            (should (equal data (encode-coding-string (string ?P 0 ?é ?G) 'utf-8))))
+          (should-not (portal--still-data target))
+          ;; An integer opacity counts, and a view with no still has none.
+          (should (portal--still plain #xffffff 1))
+          (should-not (portal--still-data plain))
+          ;; Wanting none needs no opacity.
+          (should (eq (portal--still target nil) t))
+          (should (eq (portal--still target nil 0.45) t))
+          (should-error (portal--still-data "terminal:999")))
+      (portal--close target)
+      (portal--close plain))))
 
 (ert-deftest portal-module-connects-the-channel ()
   ;; The fake app echoes what Emacs sends it, and the core announces the

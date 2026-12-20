@@ -159,7 +159,10 @@ Never prompt in this function."
                                 :name (file-name-base (or buffer-file-name (buffer-name))))))
         ("loaded"
          (portal-excalidraw--scene (plist-get message :json) t)
-         (setq portal-excalidraw--ready t portal-excalidraw--error nil))
+         (setq portal-excalidraw--ready t portal-excalidraw--error nil)
+         ;; The page finished loading before it had the drawing, so a still
+         ;; of it from then shows an empty editor.
+         (portal-view-retake-still))
         ;; The scratch drawing is written as the change arrives: marked
         ;; modified before, Emacs would ask before killing it meanwhile.
         ("dirty" (unless portal-excalidraw--scratch (set-buffer-modified-p t)))

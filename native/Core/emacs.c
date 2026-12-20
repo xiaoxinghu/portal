@@ -2,7 +2,7 @@
 /* Portal's Emacs module: registers the Lisp interface of docs/adr/0002,
    converts arguments and results, and signals errors.  Each Lisp function
    copies its arguments, calls the core, and converts and frees what it
-   returns.  The lifecycle functions call views.h, portal--channel
+   returns.  The lifecycle functions and the stills' call views.h, portal--channel
    channel.h, the input functions input.h, the terminal functions
    terminals.h, the web functions web.h, the shortcut functions shortcuts.h, the status panel's status.h, and the Rex functions rex.h.  No Emacs environment or value
    outlives the module call that received it. */
@@ -662,6 +662,47 @@ LISP_FUNCTION(Fplace)
     return result;
 }
 
+/* BACKGROUND is a color as an integer, 0xRRGGBB, or nil to want no more. */
+LISP_FUNCTION(Fstill)
+{
+    portal_text target = {0}, error = {0};
+    emacs_value result = NULL;
+    bool wanted = env->is_not_nil(env, args[1]);
+    intmax_t background = wanted ? env->extract_integer(env, args[1]) : 0;
+    double opacity = 0;
+    if (returning(env) && (!wanted || (nargs > 2 && read_number(env, args[2], &opacity)))
+        && read_text(env, args[0], &target))
+        result = done(env,
+                      portal_views_still(borrow(target), wanted,
+                                         background < 0 || background > UINT32_MAX
+                                             ? UINT32_MAX
+                                             : (uint32_t) background,
+                                         opacity, &error),
+                      &error);
+    else if (returning(env))
+        signal_error(env, "A still needs an opacity", NULL);
+    free(target.data);
+    return result;
+}
+
+/* A still is a PNG's bytes, so it reaches Lisp as a unibyte string. */
+LISP_FUNCTION(Fstill_data)
+{
+    portal_text target = {0}, png = {0}, error = {0};
+    emacs_value result = NULL;
+    if (!read_text(env, args[0], &target))
+        return NULL;
+    if (!portal_views_take_still(borrow(target), &png, &error))
+        fail(env, &error);
+    else if (png.data)
+        result = env->make_unibyte_string(env, png.data, (ptrdiff_t) png.length);
+    else
+        result = symbol(env, "nil");
+    free(png.data);
+    free(target.data);
+    return result;
+}
+
 /* open_channel returns a new descriptor, which the core owns once connected. */
 LISP_FUNCTION(Fchannel)
 {
@@ -1085,6 +1126,13 @@ static const struct export {
      "Return TARGET's native state as a plist, or nil for an unknown target."},
     {"portal--drawn", 0, 0, STRINGS_FUNCTION(drawn, RESULT_T),
      "Say that Emacs has drawn its frames as the views placed and hidden since need them."},
+    {"portal--still", 2, 3, Fstill, NULL,
+     "Take stills of TARGET from now on, drawn at OPACITY, from 0 to 1, over BACKGROUND, a "
+     "color as the integer #xRRGGBB: one now, and one when its page ends a load. A \"still "
+     "TARGET\" record announces each. A nil BACKGROUND ends that."},
+    {"portal--still-data", 1, 1, Fstill_data, NULL,
+     "Return the still of TARGET that waits for Emacs, PNG data as a unibyte string, or nil "
+     "for none; it waits no longer."},
     {"portal--channel", 1, 1, Fchannel, NULL,
      "Send every view's records, lines of \"TYPE TARGET FIELD...\", to pipe PROCESS; nil "
      "disconnects."},

@@ -96,9 +96,10 @@ The C core owns view identity in `native/Core/views.c`. Target IDs are global
 across kinds and never reused, even after failed opens: stale targets cannot
 reach newer views. The core holds platform views from creation to destruction,
 checks their kind for kind-specific operations, and tracks attachment and edges.
-The platform supplies five primitives: create a view of a kind, destroy it,
-attach it at a rectangle in a frame with a given title, detach it, and describe
-platform-only facts, such as page title or terminal grid. `portal--inspect`
+The platform supplies six primitives: create a view of a kind, destroy it,
+attach it at a rectangle in a frame with a given title, detach it, describe
+platform-only facts, such as page title or terminal grid, and take a
+[still](#geometry-attachment-and-lifetime) of it. `portal--inspect`
 combines that description with the core's `:id`, `:kind`, `:visible` and `:edges`.
 Closing removes the target before platform destruction, ensuring exactly one
 destruction and preventing intervening platform activity from reaching the view.
@@ -741,6 +742,43 @@ the next sync places them wherever their buffers remain visible. Killing a buffe
 or changing its major mode closes its view. Kind-specific operations have separate
 exports, such as `portal--web-load TARGET URL`. Batch tests substitute
 `test/portal-fake-native.el` for the native module.
+
+A pane that shows a view's buffer without the view shows a still of it
+([what it shows](terminals.md#a-still-under-the-placard)). The platform
+takes the picture and the core keeps the rule. `portal--still TARGET
+BACKGROUND OPACITY` wants stills of a view from then on: the core asks the
+platform for one at once (`portal_view_still`), and for another each time
+the platform says a page's load ended (`portal_web_loaded`), until
+`portal--still TARGET nil`. The platform answers each asking with
+`portal_view_still_taken`, during the call or later, with a PNG or with
+none; the core keeps only the answer to its latest asking, so a still that
+comes late never replaces a newer one, and sends one `still TARGET` record
+for whatever waits. `portal--still-data` hands Lisp the PNG, as a unibyte
+string, once. On macOS a page's still is WebKit's `takeSnapshot`, and none
+while the page loads, when WebKit's snapshot is white; a terminal's is a
+copy of the IOSurface that is the contents of Ghostty's layer, taken while
+the surface is locked, and never the surface itself, which Ghostty draws
+into again. Should the layer's contents be anything else, AppKit draws the
+view into a bitmap, as it does for a fed terminal's pane. The platform
+dims the picture too, drawing it at OPACITY over BACKGROUND: Emacs's own
+way to dim an image, the `disabled` conversion, paints a grey block on
+macOS. Linux's primitive fails, and `portal-view.el` asks no more after a
+refusal.
+
+`portal-view.el` asks when a pane showing the buffer without the view
+appears and when the view moves. A hosted app that draws its document
+only after its page has loaded asks once more then, with
+`portal-view-retake-still`: a drawing's app has the drawing from Emacs
+after WebKit's load ended, so the still from that moment shows an empty
+editor. `portal-view.el` shows the still in each such pane as
+an image in an empty overlay of that pane's own: at the buffer's end under
+a placard, at its start above a buffer's own text, where the pane goes
+the first time it has a still to show. `:max-width` and
+`:max-height` fit it to the pane's body under the placard, and to the
+view's size when the still was taken, so a still of a Retina view is not
+shown at twice its size. Each new still or size replaces the overlay's
+image, and the image it replaces is flushed from Emacs's image cache,
+which would otherwise hold a decoded copy of each until it evicted it.
 
 The frame-title trick and geometry cache eliminate polling timers. Native code
 retains no Emacs values or environment pointers after module calls: C bindings

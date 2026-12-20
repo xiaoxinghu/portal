@@ -71,6 +71,10 @@ protocol PortalView: AnyObject {
     /// Copy and Paste commands do.
     func copy() throws
     func paste() throws
+    /// Give DONE a picture of what the view shows now, at its own size: a
+    /// copy, which nothing the view draws later changes. Now or later, and
+    /// nil when the view has no true picture to give (`portal_view_still`).
+    func still(_ done: @escaping @MainActor (CGImage?) -> Void)
 }
 
 extension PortalView {
@@ -78,6 +82,28 @@ extension PortalView {
     func attached() {}
     func detaching() {}
     func close() {}
+}
+
+/// What every kind's still goes through on its way to the core.
+enum Still {
+    /// IMAGE drawn at OPACITY over BACKGROUND, a color as 0xRRGGBB in sRGB,
+    /// as a PNG; nil if it cannot be drawn. Emacs shows the still as an
+    /// image, and its own way to dim one, the `disabled` conversion, paints
+    /// a grey block on macOS: so the still is dimmed here.
+    static func png(of image: CGImage, over background: UInt32, opacity: Double) -> Data? {
+        guard image.width > 0, image.height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: image.width, height: image.height,
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let channel = { (shift: UInt32) in CGFloat(background >> shift & 0xff) / 255 }
+        context.setFillColor(red: channel(16), green: channel(8), blue: channel(0), alpha: 1)
+        context.fill(bounds)
+        context.setAlpha(CGFloat(opacity))
+        context.draw(image, in: bounds)
+        guard let dimmed = context.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: dimmed).representation(using: .png, properties: [:])
+    }
 }
 
 /// A Portal view as the core holds it, from `portal_view_create` to
@@ -163,6 +189,17 @@ final class NativeView {
 
     func describe() -> [(String, ViewValue)] {
         [("focused", .flag(host.ownsFocus(kind.surface.nativeView)))] + kind.describe()
+    }
+
+    /// Take a still of the view, dimmed to OPACITY over BACKGROUND, and
+    /// report it to the core with TOKEN, or report none. The core drops a
+    /// report for a view closed meanwhile.
+    func still(token: UInt64, background: UInt32, opacity: Double) {
+        let target = kind.input.target
+        kind.still { image in
+            Core.stillTaken(target, token: token,
+                            png: image.flatMap { Still.png(of: $0, over: background, opacity: opacity) })
+        }
     }
 
     /// Remove the view from its current window and add it to NEXT's, in one step.

@@ -3,6 +3,7 @@ import AppKit
 import Darwin
 import GhosttyTerminal
 import GhosttyTheme
+import IOSurface
 import PortalCore
 
 /// Start programs through the same kind of shell as an ordinary terminal.
@@ -398,6 +399,122 @@ private final class HostedTerminal: TerminalView, TerminalSurfaceTitleDelegate,
     }
     var holdsFrame: Bool { still != nil }
 
+    /// A still asked for while the frame on the screen was one drawn for
+    /// another size, and what watches for Ghostty's next.
+    private var awaitedStill: (watch: NSKeyValueObservation, done: @MainActor (CGImage?) -> Void)?
+    /// The frames Ghostty has shown while a still waited, counted.
+    private var awaitedFrames = 0
+    /// How long Ghostty must show no new frame for the one on the screen to
+    /// count as the terminal settled in its new size, and how long a still
+    /// waits for that at most, in seconds.
+    private static let stillQuiet = 0.15, stillWait = 1.0
+
+    /// Whether the frame on the screen is one Ghostty drew for the
+    /// terminal's size now. After a change of size it is not, until Ghostty
+    /// has drawn again: its layer takes no frame of another size, by this
+    /// same measure (`IOSurfaceLayer.zig`).
+    private var frameIsCurrent: Bool {
+        guard let layer, let contents = layer.contents else { return false }
+        guard let surface = contents as? IOSurface else { return true }
+        return surface.width == Int(layer.bounds.width * layer.contentsScale)
+            && surface.height == Int(layer.bounds.height * layer.contentsScale)
+    }
+
+    /// Give DONE a picture of the terminal as it shows now: at once, or,
+    /// when its size has changed since Ghostty drew, as a split that
+    /// narrows its pane changes it, once it has settled in the new size.
+    /// Ghostty's first frame of a new size is not that: it shows the grid
+    /// of the old one, cut off, before the lines wrap again and the shell
+    /// draws its prompt. So the still is the frame of the new size that no
+    /// other follows for a moment. A terminal that never rests that long
+    /// gives the frame it has when the wait ends, and one that has drawn
+    /// nothing gives none. An asking that comes while another waits ends
+    /// that one with none.
+    func takeStill(_ done: @escaping @MainActor (CGImage?) -> Void) {
+        endAwaitedStill(with: nil)
+        guard !frameIsCurrent, let layer else { return done(frameImage()) }
+        let watch = layer.observe(\.contents) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.frameArrived() }
+        }
+        awaitedStill = (watch, done)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.stillWait) { [weak self, weak watch] in
+            guard let self, let watch, self.awaitedStill?.watch === watch else { return }
+            self.endAwaitedStill(with: self.frameImage())
+        }
+    }
+
+    /// Ghostty showed a frame while a still waits: the still is this frame
+    /// if it is of the terminal's size and none follows it soon.
+    private func frameArrived() {
+        guard let watch = awaitedStill?.watch, frameIsCurrent else { return }
+        awaitedFrames += 1
+        let frame = awaitedFrames
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.stillQuiet) { [weak self, weak watch] in
+            guard let self, let watch, self.awaitedStill?.watch === watch, self.awaitedFrames == frame,
+                  self.frameIsCurrent else { return }
+            self.endAwaitedStill(with: self.frameImage())
+        }
+    }
+
+    private func endAwaitedStill(with image: CGImage?) {
+        guard let awaited = awaitedStill else { return }
+        awaitedStill = nil
+        awaited.watch.invalidate()
+        awaited.done(image)
+    }
+
+    /// The frame on the screen, as an image of its own: a copy of the
+    /// IOSurface that is the contents of Ghostty's layer. The surface
+    /// itself is no still, as Ghostty draws into it again, one of three in
+    /// turn. Should the layer's contents be something else, AppKit draws
+    /// the view into a bitmap instead. A fed terminal's picture is its
+    /// pane's: the pane's background, and the frame where the grid hangs
+    /// in it. Nil before Ghostty has drawn a frame.
+    private func frameImage() -> CGImage? {
+        guard let contents = layer?.contents else { return nil }
+        let frame = (contents as? IOSurface).flatMap(Self.copy) ?? {
+            guard let bitmap = bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+            cacheDisplay(in: bounds, to: bitmap)
+            return bitmap.cgImage
+        }()
+        guard let frame, let pane else { return frame }
+        let scale = layer?.contentsScale ?? 1
+        let width = Int(pane.bounds.width * scale), height = Int(pane.bounds.height * scale)
+        guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return frame }
+        if let background = pane.layer?.backgroundColor {
+            context.setFillColor(background)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        // The frame at its own size, from the pane's top or bottom as the
+        // grid hangs: a frame the core holds is of the size it was drawn at.
+        var place = pane.convert(bounds, from: self)
+        if pane.isFlipped { place.origin.y = pane.bounds.height - place.maxY }
+        let size = CGSize(width: CGFloat(frame.width), height: CGFloat(frame.height))
+        let bottom = fromBottom ? place.minY * scale : place.maxY * scale - size.height
+        context.draw(frame, in: CGRect(origin: CGPoint(x: place.minX * scale, y: bottom), size: size))
+        return context.makeImage()
+    }
+
+    /// SURFACE's pixels, copied while it is locked against the renderer, in
+    /// the color space Ghostty gave it; nil for any layout but Ghostty's,
+    /// BGRA with premultiplied alpha.
+    private static func copy(_ surface: IOSurface) -> CGImage? {
+        guard surface.pixelFormat == kCVPixelFormatType_32BGRA, surface.width > 0, surface.height > 0,
+              surface.lock(options: .readOnly, seed: nil) == KERN_SUCCESS else { return nil }
+        let pixels = Data(bytes: surface.baseAddress, count: surface.bytesPerRow * surface.height)
+        surface.unlock(options: .readOnly, seed: nil)
+        let space = IOSurfaceCopyValue(surface, kIOSurfaceColorSpace).flatMap { CGColorSpace(propertyListPlist: $0) }
+            ?? CGColorSpace(name: CGColorSpace.displayP3)
+        guard let space, let provider = CGDataProvider(data: pixels as CFData) else { return nil }
+        let layout = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        return CGImage(width: surface.width, height: surface.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: surface.bytesPerRow, space: space, bitmapInfo: CGBitmapInfo(rawValue: layout),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
     /// The pane's size or scale changed: the core places the terminal and
     /// works out the pane's grid. Ghostty counts 72 points to the inch here,
     /// so its padding is the padding's points times the scale, in pixels.
@@ -719,6 +836,8 @@ final class TerminalSession: PortalView {
             throw NativeError.message("No terminal accepting input")
         }
     }
+
+    func still(_ done: @escaping @MainActor (CGImage?) -> Void) { terminal.takeStill(done) }
 
     func pressEnter() throws {
         guard terminal.sendKey(.enter) else { throw NativeError.message("No terminal accepting input") }

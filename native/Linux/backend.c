@@ -35,6 +35,8 @@
    Portal lacks on Linux, and changes nothing.
 
    - Printing a page, for which WPE WebKit has no API.
+   - A still of a view (views.c), which waits for WPE WebKit's snapshot of a
+     page and a copy of the frame Ghostty hands over.
    - A web view where WPE WebKit is not installed, or the build had no
      web views: creating one fails, saying what to install.
    - System-wide keys, posted keys and the status panel, which Wayland gives

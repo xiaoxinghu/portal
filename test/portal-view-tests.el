@@ -281,7 +281,9 @@ Return the view's target."
           (switch-to-buffer buffer)
           (portal-view-sync)
           (should (portal-view-test--shown target remote))
-          (should (equal (mapcar #'car portal-fake-native-log) '(portal--place))))
+          ;; Then the pane it left asks for a still of it.
+          (should (equal (mapcar #'car portal-fake-native-log)
+                         '(portal--still portal--place))))
         (should (equal (frame-parameter other 'title)
                        (frame-parameter (selected-frame) 'title)))
         ;; Back in the first frame, a take brings it back.
@@ -841,6 +843,254 @@ Return a function of no arguments that returns the record, oldest first."
         (should-not (cl-some (lambda (overlay) (overlay-get overlay 'portal-view-veil))
                              (with-current-buffer buffer
                                (overlays-in (point-min) (point-max)))))))))
+
+;;; Stills
+
+(defun portal-view-test--still (window)
+  "Return the image WINDOW shows as its buffer's still, or nil.
+It is an overlay's, which shows in WINDOW alone: under a placard at the
+buffer's end, above a buffer's own text at its start."
+  (with-current-buffer (window-buffer window)
+    (let (images)
+      (dolist (overlay (overlays-in (point-min) (1+ (point-max))))
+        (when (eq (overlay-get overlay 'window) window)
+          (when-let* ((text (or (overlay-get overlay 'after-string)
+                                (overlay-get overlay 'before-string))))
+            (push (get-text-property 0 'display text) images))))
+      (should-not (cdr images))
+      (car images))))
+
+(defun portal-view-test--asked (target)
+  "Return how many stills of TARGET the module was asked to take."
+  (cl-count-if (lambda (call) (and (equal (car call) target) (cadr call)))
+               (portal-fake-native-calls 'portal--still)))
+
+(defmacro portal-view-test--stills (&rest body)
+  "Run BODY in a fresh environment whose module has refused no still."
+  (declare (indent 0))
+  `(let ((portal-view--stills-refused nil)
+         (portal-view-stills t))
+     (portal-view-test--environment ,@body)))
+
+(ert-deftest portal-view-still-shows-in-each-pane-without-the-view ()
+  (portal-view-test--stills
+    (portal-terminal)
+    (let* ((buffer (current-buffer))
+           (target portal-view--target)
+           (origin (selected-window))
+           (right (split-window-right)))
+      ;; Alone in its pane, a view has no still, and none is asked for.
+      (set-window-buffer right "*scratch*")
+      (portal-view-sync)
+      (should (= (portal-view-test--asked target) 0))
+      ;; A pane that shows the buffer without the view asks for one, dimmed
+      ;; over the frame's background, and shows nothing until it comes.
+      (set-window-buffer right buffer)
+      (portal-view-sync)
+      (should (equal (portal-fake-native-calls 'portal--still)
+                     (list (list target (portal-view--background (selected-frame)) 0.45))))
+      (should-not (portal-view-test--still right))
+      (should (portal-fake-native-still target "first"))
+      (should-not (portal-view-test--still origin))
+      (let ((image (portal-view-test--still right)))
+        (should (eq (car image) 'image))
+        (should (eq (plist-get (cdr image) :type) 'png))
+        (should (equal (plist-get (cdr image) :data) "first"))
+        ;; Under the placard's two lines and a line to spare, no wider than
+        ;; the pane and no larger than the view.
+        (should (= (plist-get (cdr image) :max-width)
+                   (min (window-body-width right t) (window-body-width origin t))))
+        (should (= (plist-get (cdr image) :max-height) (- (window-body-height right t) 3))))
+      ;; Nothing changes, and nothing is asked, while the panes stay.
+      (select-window right)
+      (portal-view-sync)
+      (select-window origin)
+      (portal-view-sync)
+      (should (= (portal-view-test--asked target) 1))
+      ;; A second such pane asks again, and each pane fits the still itself.
+      (let ((below (with-selected-window right (split-window-below))))
+        (portal-view-sync)
+        (should (= (portal-view-test--asked target) 2))
+        (should (portal-fake-native-still target "second"))
+        (should (equal (plist-get (cdr (portal-view-test--still right)) :data) "second"))
+        (should (equal (plist-get (cdr (portal-view-test--still below)) :data) "second"))
+        (should (= (plist-get (cdr (portal-view-test--still right)) :max-height)
+                   (- (window-body-height right t) 3)))
+        (should (= (plist-get (cdr (portal-view-test--still below)) :max-height)
+                   (- (window-body-height below t) 3)))
+        ;; A pane that changes size fits the same still again, asking nothing.
+        (let ((before (plist-get (cdr (portal-view-test--still below)) :max-height)))
+          (with-selected-window below (enlarge-window 4))
+          (portal-view-sync)
+          (should (= (plist-get (cdr (portal-view-test--still below)) :max-height) (+ before 4)))
+          (should (= (plist-get (cdr (portal-view-test--still right)) :max-height)
+                     (- (window-body-height right t) 3)))
+          (should (= (portal-view-test--asked target) 2)))
+        ;; A pane that goes takes its still with it, and one that shows
+        ;; another buffer loses it.
+        (delete-window below)
+        (portal-view-sync)
+        (should (= (length (buffer-local-value 'portal-view--still-panes buffer)) 1))
+        (set-window-buffer right "*scratch*")
+        (portal-view-sync)
+        (should-not (buffer-local-value 'portal-view--still-panes buffer))
+        (should-not (cl-some (lambda (overlay) (overlay-get overlay 'portal-view-still))
+                             (with-current-buffer buffer
+                               (overlays-in (point-min) (1+ (point-max))))))
+        ;; With the last of them the module is told to take none, and what
+        ;; it sends late shows nowhere.
+        (should (equal (car (last (portal-fake-native-calls 'portal--still))) (list target nil nil)))
+        (should-not (portal-fake-native-still target "late"))
+        (portal-fake-native-send (format "still %s\n" target))
+        (should-not (buffer-local-value 'portal-view--still buffer))
+        (should (= (portal-view-test--asked target) 2))))))
+
+(ert-deftest portal-view-still-is-taken-again-when-the-view-moves ()
+  (portal-view-test--stills
+    (portal-terminal)
+    (let* ((buffer (current-buffer))
+           (target portal-view--target)
+           (origin (selected-window))
+           (right (split-window-right)))
+      (set-window-buffer right buffer)
+      (portal-view-sync)
+      (should (portal-fake-native-still target "there"))
+      (should (portal-view-test--still right))
+      ;; RET in the other pane brings the view: that pane shows the view,
+      ;; and the pane it left a still, taken again.
+      (select-window right)
+      (portal-view-focus)
+      (should (eq portal-view--window right))
+      (should (= (portal-view-test--asked target) 2))
+      (should-not (portal-view-test--still right))
+      (should (equal (plist-get (cdr (portal-view-test--still origin)) :data) "there"))
+      (should (portal-fake-native-still target "here"))
+      (should (equal (plist-get (cdr (portal-view-test--still origin)) :data) "here"))
+      ;; A view that moves because its pane went is taken again for the
+      ;; panes that stay.
+      (let ((third (with-selected-window origin (split-window-below))))
+        (portal-view-sync)
+        (should (= (portal-view-test--asked target) 3))
+        (delete-window right)
+        (portal-view-sync)
+        (should (memq portal-view--window (list origin third)))
+        (should (= (portal-view-test--asked target) 4))
+        (should (= (length portal-view--still-panes) 1)))
+      ;; Closing the view leaves no still, and asks the module nothing more.
+      (let ((calls (length (portal-fake-native-calls 'portal--still))))
+        (portal-view-close)
+        (should-not (cl-some (lambda (overlay) (overlay-get overlay 'portal-view-still))
+                             (overlays-in (point-min) (1+ (point-max)))))
+        (should (= (length (portal-fake-native-calls 'portal--still)) calls))))))
+
+(ert-deftest portal-view-still-goes-above-a-buffers-own-text ()
+  (portal-view-test--stills
+    (switch-to-buffer (generate-new-buffer "own"))
+    (dotimes (line 200) (insert (format "own text, line %d\n" line)))
+    (let* ((buffer (current-buffer))
+           (target (portal-view-open 'web nil))
+           (right (split-window-right)))
+      ;; The new pane is at the buffer's end, as the pane it was split from.
+      (set-window-buffer right buffer)
+      (set-window-point right (point-max))
+      (set-window-start right (with-current-buffer buffer
+                                (save-excursion (goto-char (point-max))
+                                                (line-beginning-position -3))))
+      (portal-view-sync)
+      (should (= (window-point right) (point-max)))
+      ;; It goes to the start, where the still is, when the still comes,
+      ;; and is left where the person scrolls it after that.
+      (should (portal-fake-native-still target "picture"))
+      (should (= (window-point right) (window-start right) 1))
+      (set-window-point right 100)
+      (with-selected-window right (enlarge-window-horizontally -4))
+      (portal-view-sync)
+      (should (= (window-point right) 100))
+      (let ((overlay (cdr (assq right portal-view--still-panes))))
+        (should (= (overlay-start overlay) (overlay-end overlay) 1))
+        (should-not (overlay-get overlay 'after-string))
+        (should (string-suffix-p "\n" (overlay-get overlay 'before-string)))
+        ;; Text the buffer gets, as a drawing's does when it changes, goes
+        ;; under the still.
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (insert "other text\n"))
+        (should (= (overlay-start overlay) (overlay-end overlay) 1)))
+      (should (= (plist-get (cdr (portal-view-test--still right)) :max-height)
+                 (- (window-body-height right t) 3))))))
+
+(ert-deftest portal-view-still-under-a-placard-stays-at-the-buffers-end ()
+  (portal-view-test--stills
+    (portal-terminal)
+    (let* ((buffer (current-buffer))
+           (target portal-view--target)
+           (right (split-window-right)))
+      (set-window-buffer right buffer)
+      (portal-view-sync)
+      (should (portal-fake-native-still target "picture"))
+      (let ((overlay (cdr (assq right portal-view--still-panes))))
+        (should (= (overlay-start overlay) (overlay-end overlay) (point-max)))
+        (should-not (overlay-get overlay 'before-string))
+        (portal-view-placard "terminal" "This terminal has ended.")
+        (should (= (overlay-start overlay) (overlay-end overlay) (point-max)))))))
+
+(ert-deftest portal-view-stills-can-be-turned-off ()
+  (portal-view-test--stills
+    (portal-terminal)
+    (let* ((buffer (current-buffer))
+           (target portal-view--target)
+           (right (split-window-right)))
+      (let ((portal-view-stills nil))
+        (set-window-buffer right buffer)
+        (portal-view-sync)
+        (should-not (portal-fake-native-calls 'portal--still))
+        (should-not portal-view--still-panes))
+      ;; Turned on, the panes there are get one; turned off, they lose it.
+      (unwind-protect
+          (progn
+            (customize-set-variable 'portal-view-stills t)
+            (should (= (portal-view-test--asked target) 1))
+            (should (portal-fake-native-still target "picture"))
+            (should (portal-view-test--still right))
+            (customize-set-variable 'portal-view-stills nil)
+            (should-not (portal-view-test--still right))
+            (should-not portal-view--still-panes)
+            (should (equal (car (last (portal-fake-native-calls 'portal--still)))
+                           (list target nil nil))))
+        (customize-set-variable 'portal-view-stills t)))))
+
+(ert-deftest portal-view-a-module-that-takes-no-stills-is-asked-once ()
+  (portal-view-test--stills
+    (portal-terminal)
+    (let* ((buffer (current-buffer))
+           (right (split-window-right))
+           (portal-fake-native-failures '(portal--still)))
+      (set-window-buffer right buffer)
+      (portal-view-sync)
+      (should (= (length (portal-fake-native-calls 'portal--still)) 1))
+      (should-not portal-view--still-panes)
+      (set-window-buffer (with-selected-window right (split-window-below)) buffer)
+      (portal-view-sync)
+      (should (= (length (portal-fake-native-calls 'portal--still)) 1))
+      (should-not portal-view--still-panes))))
+
+(ert-deftest portal-view-stills-follow-the-buffer-into-another-frame ()
+  (portal-view-test--stills
+    (portal-terminal)
+    (let ((buffer (current-buffer))
+          (target portal-view--target))
+      (portal-fake-native-with-frame other
+        (set-window-buffer (frame-root-window other) buffer)
+        (portal-view-sync)
+        (should (= (portal-view-test--asked target) 1))
+        (should (portal-fake-native-still target "picture"))
+        (should (portal-view-test--still (frame-root-window other)))
+        ;; The frame goes, and its pane's still with it.
+        (delete-frame other)
+        (portal-view-sync)
+        (should-not portal-view--still-panes)
+        (should (equal (car (last (portal-fake-native-calls 'portal--still)))
+                       (list target nil nil)))))))
 
 ;;; Records
 

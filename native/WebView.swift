@@ -401,10 +401,29 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: Error) {
         record(error)
+        Core.loaded(target)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         record(error)
+        Core.loaded(target)
+    }
+
+    /// A load ended, as it also does in the two failures above: the page
+    /// shows what it will, and a still of it is true again.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Core.loaded(target)
+    }
+
+    /// The page as the view shows it, at the view's size: WebKit's snapshot,
+    /// taken after the page's next update of the screen. None while a load
+    /// is under way, as WebKit's snapshot of a page that has not drawn is
+    /// white; the core asks again once the load has ended.
+    func still(_ done: @escaping @MainActor (CGImage?) -> Void) {
+        guard !isLoading else { return done(nil) }
+        takeSnapshot(with: nil) { image, _ in
+            done(image?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        }
     }
 
     /// Every page the view commits, including after back and forward, and
@@ -1438,6 +1457,8 @@ final class WebSession: PortalView {
     func findDone() { page.findDone() }
 
     func zoom(_ factor: Double) { page.pageZoom = factor }
+
+    func still(_ done: @escaping @MainActor (CGImage?) -> Void) { page.still(done) }
 
     /// Print the page in the print panel, or to FILE as a PDF.
     func printPage(to file: String?) throws {

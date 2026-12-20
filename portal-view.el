@@ -5,8 +5,8 @@
 ;; while that pane shows the buffer, whichever pane is selected, and moves only
 ;; when the pane goes, when the buffer is switched into the selected pane, or
 ;; when RET or a click takes it; other panes showing the buffer show its text,
-;; a placard saying where the view is.  It is hidden, not ended, while no pane
-;; shows it (docs/adr/0001).  This file makes every native lifecycle call,
+;; a placard saying where the view is, and a dimmed still of the view.  It is
+;; hidden, not ended, while no pane shows it (docs/adr/0001).  This file makes every native lifecycle call,
 ;; addressing each view by its native target, such as "terminal:1"
 ;; (docs/adr/0002).  It also owns the one pipe that carries every native
 ;; notification to Emacs, as records of the form "TYPE TARGET FIELD...".
@@ -21,6 +21,8 @@
 (declare-function portal--close "portal-view" (target))
 (declare-function portal--inspect "portal-view" (target))
 (declare-function portal--drawn "portal-view" ())
+(declare-function portal--still "portal-view" (target background &optional opacity))
+(declare-function portal--still-data "portal-view" (target))
 (declare-function portal--channel "portal-view" (process))
 (declare-function portal--input "portal-input" (target action &optional serial))
 
@@ -96,6 +98,44 @@ alone, and is deleted, kept for reuse, while the view is in no pane.")
   "What this buffer says once its view has closed, or nil.
 It is non-nil exactly while the buffer's text is a placard, written by
 `portal-view-placard'.")
+
+(defcustom portal-view-stills t
+  "Whether a pane that shows a view's buffer without the view shows a still.
+A buffer's view is in one pane.  Any other pane showing the buffer shows
+its text, a placard that says where the view is, and when this is
+non-nil, a dimmed picture of the view under it, no larger than the view
+and fitted to the pane.  A buffer with text of its own, a drawing's,
+shows the still above that text, and the pane goes to the buffer's start
+when its still first shows.  The still is a picture, not a second
+view: it is taken when such a pane appears, when the view moves to
+another pane and when the view's page finishes loading, a drawing's
+when its app has drawn it, and stays as it is until the next of those.
+Changes with `setopt' or Customize apply to open views.  Portal takes
+stills on macOS only so far."
+  :type 'boolean
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (when (fboundp 'portal-view-sync) (portal-view-sync)))
+  :group 'portal)
+
+(defconst portal-view--still-opacity 0.45
+  "How much of a view shows in its still, over the frame's background.
+Dimmed, the still does not read as the view itself, nor a terminal's as
+one that hangs.")
+(defvar-local portal-view--still nil
+  "This buffer's latest still, as (DATA WIDTH HEIGHT), or nil.
+DATA is the PNG the module took, dimmed already.  WIDTH and HEIGHT are
+the size of the view's pane then, in pixels: a still is shown no larger.")
+(defvar-local portal-view--still-panes nil
+  "The panes that show this buffer's still, as (WINDOW . OVERLAY).
+They are the panes showing the buffer without its view, while the view
+is in another.  Each overlay is empty, shows in its pane alone, and
+displays the still, fitted to that pane, as an image.")
+(defvar-local portal-view--stills-wanted nil
+  "Non-nil while the module takes stills of this buffer's view.")
+(defvar portal-view--stills-refused nil
+  "Non-nil once the module has refused a still, as Linux's does.
+It is not asked again.")
 
 (defun portal-view--unsupported ()
   "Why this Emacs and its selected frame cannot run native views, or nil.
@@ -315,6 +355,9 @@ the buffer cannot take it, as when it has a view already, it is closed."
     (when portal-view--veil
       (delete-overlay portal-view--veil)
       (setq portal-view--veil nil))
+    ;; Closing ends the module's stills with the view.
+    (setq portal-view--stills-wanted nil)
+    (portal-view--sync-stills nil)
     (unless portal-view--buffers
       (portal-view--hooks nil)
       (setq portal-view--live-windows nil))
@@ -450,6 +493,7 @@ another frame moves it there.  Nothing is sent when nothing moved.
         (setq portal-view--window window
               portal-view--showing windows)
         (portal-view--veil window)
+        (portal-view--sync-stills moved)
         (when moved (run-hooks 'portal-view-moved-hook))))))
 
 (defvar portal-view--drawn-timer nil
@@ -501,6 +545,149 @@ pane showing the buffer.  With WINDOW nil, the text is hidden nowhere."
                      (eql (overlay-start veil) 1) (eql (overlay-end veil) end))
           (move-overlay veil 1 end (current-buffer))))))))
 
+;; Stills.  The module takes the picture and dims it; Emacs shows it, as an
+;; image in an overlay of each pane's own, so that panes of different sizes
+;; each fit it, and scrolling, switching buffers and deleting panes need
+;; nothing of the module.
+
+(defun portal-view--sync-stills (moved)
+  "Show the current buffer's still in each pane that shows it without its view.
+Those panes are the ones of `portal-view--showing' other than the view's,
+and none while the view is in no pane or `portal-view-stills' is nil.
+Each gets an overlay of its own, fitted again when its size changes and
+deleted with it.  A still is asked of the module when such a pane appears
+and when the view MOVED, and besides that by `portal-view-retake-still'
+alone; when the last of them goes, the module is told to take none and
+the still is dropped."
+  (let* ((panes (and portal-view-stills (not portal-view--stills-refused)
+                     portal-view--target portal-view--window
+                     (remq portal-view--window portal-view--showing)))
+         (appeared (cl-remove-if (lambda (pane) (assq pane portal-view--still-panes)) panes)))
+    (when (and panes (or appeared moved))
+      (unless (portal-view--ask-for-still (window-frame (car panes)))
+        (setq panes nil appeared nil)))
+    (setq portal-view--still-panes
+          (cl-remove-if (lambda (entry)
+                          (unless (memq (car entry) panes)
+                            (portal-view--fit-still (car entry) (cdr entry) t)
+                            (delete-overlay (cdr entry))
+                            t))
+                        portal-view--still-panes))
+    (dolist (pane appeared)
+      (let* ((under portal-view--closed-text)
+             (position (if under (1+ (buffer-size)) 1))
+             ;; Under a placard it stays at the buffer's end, whatever the
+             ;; buffer gets there; above other text, at its start.
+             (overlay (make-overlay position position nil under under)))
+        (overlay-put overlay 'window pane)
+        (overlay-put overlay 'portal-view-still t)
+        (push (cons pane overlay) portal-view--still-panes)))
+    (if panes
+        (dolist (entry portal-view--still-panes)
+          (portal-view--fit-still (car entry) (cdr entry)))
+      (when portal-view--stills-wanted
+        (setq portal-view--stills-wanted nil)
+        (ignore-errors (portal--still portal-view--target nil)))
+      (setq portal-view--still nil))))
+
+(defun portal-view-retake-still ()
+  "Take the current buffer's still again, if any pane shows one.
+For a view whose picture changes all at once without its page loading,
+as a drawing's does when its app has drawn the document Emacs sent it:
+the still taken when the page finished loading shows the app before
+that.  It is not for following a view as it changes."
+  (when (and portal-view--still-panes portal-view--stills-wanted)
+    (portal-view--ask-for-still (window-frame (caar portal-view--still-panes)))))
+
+(defun portal-view--ask-for-still (frame)
+  "Ask the module for a still of the current buffer's view, now.
+It is dimmed over FRAME's background, and arrives as a \"still\" record.
+Return nil if the module refuses, as one that takes no stills does."
+  (condition-case nil
+      (progn
+        (portal--still portal-view--target (portal-view--background frame)
+                       portal-view--still-opacity)
+        (setq portal-view--stills-wanted t))
+    (error (setq portal-view--stills-refused t
+                 portal-view--stills-wanted nil))))
+
+(defun portal-view--background (frame)
+  "Return FRAME's background color as an integer, #xRRGGBB.
+A frame whose background has no color, a text terminal's, counts as
+black or white by its `background-mode'."
+  (pcase-let ((`(,red ,green ,blue)
+               (or (when-let* ((color (face-background 'default frame t)))
+                     (color-values color frame))
+                   (if (eq (frame-parameter frame 'background-mode) 'dark)
+                       '(0 0 0)
+                     '(65535 65535 65535)))))
+    (logior (ash (ash red -8) 16) (ash (ash green -8) 8) (ash blue -8))))
+
+(defun portal-view--still-arrived (target)
+  "Take the still the module has for TARGET, the current buffer's view.
+Show it in every pane that shows the buffer without the view.  The
+handler of the \"still\" record."
+  (let ((data (portal--still-data target))
+        (edges (nth 2 portal-view--geometry)))
+    (when (and data edges portal-view--still-panes)
+      (setq portal-view--still (list data (- (aref edges 2) (aref edges 0))
+                                     (- (aref edges 3) (aref edges 1))))
+      (dolist (entry portal-view--still-panes)
+        (portal-view--fit-still (car entry) (cdr entry))))))
+
+(setf (alist-get "still" portal-view-record-handlers nil nil #'equal)
+      #'portal-view--still-arrived)
+
+(defun portal-view--still-room (pane)
+  "Return the room PANE has for the current buffer's still, or nil for none.
+As (WIDTH . HEIGHT) in pixels: PANE's body below the placard's lines
+and a line to spare, or for a buffer with text of its own, its body less
+three lines, which that text keeps; and no more than the view's size
+when the still was taken."
+  (let* ((line (frame-char-height (window-frame pane)))
+         (text (or (and portal-view--closed-text
+                        (ignore-errors
+                          (cdr (window-text-pixel-size pane 1 (max 1 (buffer-size))))))
+                   (* 2 line)))
+         (width (min (window-body-width pane t) (nth 1 portal-view--still)))
+         (height (min (- (window-body-height pane t) text line) (nth 2 portal-view--still))))
+    (and (> width 0) (>= height line) (cons width height))))
+
+(defun portal-view--fit-still (pane overlay &optional remove)
+  "Show the current buffer's still in OVERLAY, fitted to PANE, its pane.
+Nothing changes while PANE's size and the still are what OVERLAY was
+last fitted to.  Otherwise OVERLAY gets a new image, and the image it
+had is flushed from the image cache, which keeps a decoded copy of each
+size of each still until it evicts it.  The first image above a
+buffer's own text brings PANE to the buffer's start.  With REMOVE, or
+without a still or the room for one, OVERLAY shows nothing."
+  (let ((fit (and (not remove) portal-view--still
+                  (list (car portal-view--still)
+                        (window-body-width pane t) (window-body-height pane t))))
+        (old (overlay-get overlay 'portal-view-still-fit)))
+    (unless (and (eq (car fit) (car old)) (equal (cdr fit) (cdr old)))
+      (let* ((under portal-view--closed-text)
+             (position (if under (1+ (buffer-size)) 1))
+             (room (and fit (portal-view--still-room pane)))
+             (image (and room (list 'image :type 'png :data (car fit) :scale 1
+                                    :max-width (car room) :max-height (cdr room))))
+             (text (and image (propertize " " 'display image))))
+        (when-let* ((shown (overlay-get overlay 'portal-view-still-image)))
+          (image-flush shown t))
+        ;; A pane of a buffer with text of its own may show any part of it,
+        ;; its end after a split of a drawing's pane: it goes to the start,
+        ;; where the still is, the first time it has one to show.
+        (when (and image (not under) (not (overlay-get overlay 'portal-view-still-seen)))
+          (overlay-put overlay 'portal-view-still-seen t)
+          (set-window-point pane (point-min))
+          (set-window-start pane (point-min)))
+        (unless (and (eql (overlay-start overlay) position) (eql (overlay-end overlay) position))
+          (move-overlay overlay position position))
+        (overlay-put overlay 'portal-view-still-fit fit)
+        (overlay-put overlay 'portal-view-still-image image)
+        (overlay-put overlay 'after-string (and under text))
+        (overlay-put overlay 'before-string (and text (not under) (concat text "\n")))))))
+
 (defun portal-view-sync (&optional _frame)
   "Place or hide each Portal view to match the windows showing its buffer.
 Window change hooks call this with the frame that changed, but a change in
@@ -539,7 +726,8 @@ The next sync places each one wherever its buffer is still shown."
         (setq portal-view--geometry nil
               portal-view--window nil)
         (portal-view--veil nil))
-      (setq portal-view--showing (portal-view--outside frame portal-view--showing))))
+      (setq portal-view--showing (portal-view--outside frame portal-view--showing))
+      (portal-view--sync-stills nil)))
   (setq portal-view--live-windows (portal-view--outside frame portal-view--live-windows)))
 
 (defun portal-view--outside (frame windows)

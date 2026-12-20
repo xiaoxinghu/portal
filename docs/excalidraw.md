@@ -19,7 +19,10 @@ saves it. Existing `.excalidraw` files opened with `C-x C-f` or Dired enter
 - Each drawing buffer has one Excalidraw hosted web view: it opens immediately
   and loads when the app host is ready. Switching buffers hides it, preserving
   contents, selection and undo history. In splits, it stays in its pane;
-  `RET` or a click in another pane showing the buffer brings it there. Independent drawings can appear together.
+  `RET` or a click in another pane showing the buffer brings it there. Such a
+  pane shows the drawing's JSON under a dimmed
+  [still](terminals.md#a-still-under-the-placard) of the drawing, as it was
+  when the pane appeared, the view last moved or the drawing loaded. Independent drawings can appear together.
 - Drawings use standard Excalidraw JSON with embedded images. Emacs owns saving,
   modified indicators, backup settings, auto-save and overwrite checks.
   Save/close prompts include untitled modified drawings.

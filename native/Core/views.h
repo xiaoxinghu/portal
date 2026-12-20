@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Portal views, as the Emacs bindings use them.  views.c implements these
-   and, for the platform, portal_notify from portal.h.  Only emacs.c, tests
+   and, for the platform, portal_notify, portal_view_still_taken and
+   portal_web_loaded from portal.h.  Only emacs.c, tests
    and the standalone checks include this header.
 
    A view's target, such as "web:3", is its kind and an ID.  IDs are global
@@ -40,6 +41,23 @@ bool portal_views_close(portal_string target, portal_text *error);
    view: the platform's description, with "id", "kind", "visible" and
    "edges" ([] while hidden) from the core. */
 bool portal_views_inspect(portal_string target, portal_text *state, portal_text *error);
+
+/* Stills (portal_view_still).  With WANTED, Emacs wants stills of TARGET's
+   view from now on, each drawn at OPACITY, from 0 to 1, over BACKGROUND, a
+   color as 0xRRGGBB: the core asks the platform for one now, and for
+   another each time a load of a web view's page ends
+   (portal_web_loaded), and Emacs hears of each that is taken with a
+   "still TARGET" record.  Wanting them again asks for another now, with
+   the new BACKGROUND and OPACITY.  Without WANTED, no longer: the still
+   that waits for Emacs is dropped, and one on its way never arrives.
+   Closing a view ends the wanting too.  If the platform refuses, or
+   BACKGROUND or OPACITY is no color or out of range, nothing changes. */
+bool portal_views_still(portal_string target, bool wanted, uint32_t background, double opacity,
+                        portal_text *error);
+/* The still of TARGET's view that waits for Emacs, as *PNG, which the
+   caller frees and which may hold any bytes, or {NULL, 0} when none waits.
+   It waits no longer, and the next still sends a new record. */
+bool portal_views_take_still(portal_string target, portal_text *png, portal_text *error);
 
 /* Any kind, for portal_views_find. */
 enum { PORTAL_ANY_KIND = -1 };
