@@ -331,9 +331,12 @@ ran in, once for each command, in the order they ended, across terminals too:
   module, never inside its process filter. So they may wait for process
   output, or prompt, though a prompt will come while you are doing something
   else. They run for one command at a time: a command that ends while a
-  function waits is run after those that ended before it. An error in a
-  function is shown as a message; the other functions still hear of that
-  command, and all of them of later ones.
+  function waits is run after those that ended before it. Each function is
+  called in the terminal's buffer, whatever buffer the one before it left
+  current, and none is once that buffer is killed. An error in a function
+  is shown as a message, after the debugger when `debug-on-error` is set;
+  the other functions still hear of that command, and all of them of later
+  ones.
 
 ### Choosing terminals
 

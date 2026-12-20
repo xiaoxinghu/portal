@@ -447,23 +447,57 @@ what it told it about every terminal's."
                   (remove-hook 'portal-terminal-command-functions fragile t))))
             (with-current-buffer second
               (remove-hook 'portal-terminal-command-functions local t))
+            ;; With `debug-on-error' the debugger comes first; continued
+            ;; from, the error is reported as before and the rest goes on.
+            (setq calls nil)
+            (let* ((stops 0)
+                   (fragile (lambda (command)
+                              (when (equal (plist-get command :title) "bad") (error "No")))))
+              (add-hook 'portal-terminal-command-functions record)
+              (add-hook 'portal-terminal-command-functions fragile)
+              (unwind-protect
+                  (let ((debug-on-error t)
+                        (debugger (lambda (&rest _) (cl-incf stops) nil)))
+                    (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "bad")
+                    (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "good")
+                    (portal-metadata-test--settle)
+                    (should (= stops 1))
+                    (should (equal (funcall titles) '("bad" "good"))))
+                (remove-hook 'portal-terminal-command-functions record)
+                (remove-hook 'portal-terminal-command-functions fragile)))
+            ;; Each function runs in the terminal's buffer, whatever buffer
+            ;; the one before it left current.
+            (setq calls nil)
+            (let ((wanderer (lambda (_command) (set-buffer (get-buffer-create "*scratch*")))))
+              (add-hook 'portal-terminal-command-functions record)
+              (add-hook 'portal-terminal-command-functions wanderer)
+              (unwind-protect
+                  (progn
+                    (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "here")
+                    (portal-metadata-test--settle)
+                    (should (equal (mapcar #'car calls) (list second))))
+                (remove-hook 'portal-terminal-command-functions wanderer)
+                (remove-hook 'portal-terminal-command-functions record)))
             ;; One that kills its terminal's buffer ends that terminal's
-            ;; reports, and no other's.
+            ;; reports, for the functions after it too, and no other's.
             (setq calls nil)
             (let ((killer (lambda (command)
-                            (push (plist-get command :title) calls)
                             (when (equal (plist-get command :title) "last")
-                              (kill-buffer (current-buffer))))))
+                              (kill-buffer (current-buffer)))))
+                  (witness (lambda (command) (push (plist-get command :title) calls))))
+              (add-hook 'portal-terminal-command-functions witness)
               (add-hook 'portal-terminal-command-functions killer)
               (unwind-protect
                   (progn
+                    (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "first")
                     (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "last")
                     (portal-metadata-test--command second :exit 0 :nanoseconds 1 :title "late")
                     (portal-metadata-test--command first :exit 0 :nanoseconds 1 :title "other")
                     (portal-metadata-test--settle)
-                    (should (equal (reverse calls) '("last" "other")))
+                    (should (equal (reverse calls) '("first" "other")))
                     (should-not (buffer-live-p second)))
-                (remove-hook 'portal-terminal-command-functions killer))))
+                (remove-hook 'portal-terminal-command-functions killer)
+                (remove-hook 'portal-terminal-command-functions witness))))
         (remove-hook 'portal-terminal-command-functions record)))))
 
 (ert-deftest portal-terminal-commands-are-kept-only-while-the-hook-holds-a-function ()

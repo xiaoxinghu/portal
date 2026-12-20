@@ -638,27 +638,32 @@ once it has returned."
 
 (defun portal-terminal--run-commands ()
   "Run `portal-terminal-command-functions' for each command taken, oldest first.
-Each in its terminal's buffer, and one command at a time: commands taken
-while a function waits, as for process output, wait behind those taken
-before, and are run by this call too.  An error in a function is only
-reported, so that the other functions and the later commands are run."
+Each function in the command's terminal's buffer, whatever buffer the one
+before it left current, and none once that buffer is dead.  One command
+at a time: commands taken while a function waits, as for process output,
+wait behind those taken before, and are run by this call too.  An error
+in a function is only reported, after the debugger if `debug-on-error'
+asks for it, so that the other functions and the later commands are run."
   (setq portal-terminal--command-state 'running)
   (unwind-protect
       (while portal-terminal--command-queue
         (let ((command (pop portal-terminal--command-queue)))
           ;; The terminal may have closed since, as by an earlier function.
           (when-let* ((buffer (portal-view--target-buffer (plist-get command :target))))
-            (with-current-buffer buffer
-              (let* ((title (plist-get command :title))
-                     (ended (list :exit (plist-get command :exit)
-                                  :duration (/ (plist-get command :nanoseconds) 1e9)
-                                  :title (and (stringp title) (not (string-empty-p title))
-                                              title))))
+            (let* ((title (plist-get command :title))
+                   (ended (list :exit (plist-get command :exit)
+                                :duration (/ (plist-get command :nanoseconds) 1e9)
+                                :title (and (stringp title) (not (string-empty-p title))
+                                            title))))
+              ;; The hook's value is the buffer's; so is each call.
+              (with-current-buffer buffer
                 (run-hook-wrapped
                  'portal-terminal-command-functions
                  (lambda (function)
-                   (with-demoted-errors "Portal terminal command: %S"
-                     (funcall function ended))
+                   (when (buffer-live-p buffer)
+                     (with-current-buffer buffer
+                       (with-demoted-errors "Portal terminal command: %S"
+                         (funcall function ended))))
                    nil)))))))
     (setq portal-terminal--command-state nil)
     ;; Left by a function that exited some other way: a later run has them.
