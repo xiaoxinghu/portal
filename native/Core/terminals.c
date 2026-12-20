@@ -306,19 +306,41 @@ struct command {
 };
 
 static struct {
-    bool listening;               /* Whether Lisp asked for them. */
+    bool every;    /* Whether Lisp asked for every terminal's. */
+    char **heard;  /* The targets of the terminals it asked for one by one. */
+    size_t count;
     struct command *first, *last; /* Every terminal's, oldest first. */
 } commands;
 
-/* Drop the waiting commands of *TARGET, or of every terminal for NULL. */
-static void drop_commands(const portal_string *target)
+/* Where TARGET is in commands.heard, or commands.count if it is not. */
+static size_t heard_at(portal_string target)
+{
+    size_t at = 0;
+    while (at < commands.count
+           && (strlen(commands.heard[at]) != target.length
+               || memcmp(commands.heard[at], target.data, target.length)))
+        at++;
+    return at;
+}
+
+/* Whether Lisp asked for the commands of TARGET's terminal. */
+static bool heard(portal_string target)
+{
+    return commands.every || heard_at(target) < commands.count;
+}
+
+/* Drop the waiting commands of *TARGET, or for NULL of every terminal;
+   with UNHEARD, only those of terminals Lisp no longer asks for. */
+static void drop_commands(const portal_string *target, bool unheard)
 {
     struct command **link = &commands.first;
     commands.last = NULL;
     while (*link) {
         struct command *command = *link;
-        if (!target || (command->target == target->length
-                        && !memcmp(command->data, target->data, target->length))) {
+        portal_string its = {command->data, command->target};
+        if ((!target || (its.length == target->length
+                         && !memcmp(its.data, target->data, its.length)))
+            && !(unheard && heard(its))) {
             *link = command->next;
             free(command);
         } else {
@@ -328,21 +350,53 @@ static void drop_commands(const portal_string *target)
     }
 }
 
-void portal_terminals_command_events(bool listen)
+static void forget(portal_string target)
 {
-    commands.listening = listen;
+    size_t at = heard_at(target);
+    if (at == commands.count)
+        return;
+    free(commands.heard[at]);
+    commands.heard[at] = commands.heard[--commands.count];
+    if (!commands.count) {
+        free(commands.heard);
+        commands.heard = NULL;
+    }
+}
+
+bool portal_terminals_command_events(const portal_string *target, bool listen,
+                                     portal_text *error)
+{
+    if (!target) {
+        commands.every = listen;
+    } else if (!listen) {
+        forget(*target);
+    } else if (!portal_views_find(*target, PORTAL_TERMINAL, error)) {
+        return false;
+    } else if (heard_at(*target) == commands.count) {
+        char **heard = realloc(commands.heard, (commands.count + 1) * sizeof *heard);
+        char *copy = heard ? malloc(target->length + 1) : NULL;
+        if (heard)
+            commands.heard = heard;
+        if (!copy)
+            return fail_with(error, "Portal is out of memory");
+        memcpy(copy, target->data, target->length);
+        copy[target->length] = 0;
+        commands.heard[commands.count++] = copy;
+    }
     if (!listen)
-        drop_commands(NULL);
+        drop_commands(NULL, true);
+    return true;
 }
 
 bool portal_terminal_commands_wanted(void)
 {
-    return commands.listening;
+    return commands.every || commands.count;
 }
 
 void portal_terminals_closed(portal_string target)
 {
-    drop_commands(&target);
+    drop_commands(&target, false);
+    forget(target);
 }
 
 bool portal_terminals_commands(portal_text *json, portal_text *error)
@@ -360,7 +414,7 @@ bool portal_terminals_commands(portal_text *json, portal_text *error)
         free(array.data);
         return fail_with(error, "Portal is out of memory");
     }
-    drop_commands(NULL);
+    drop_commands(NULL, false);
     *json = (portal_text) {array.data, array.length};
     return true;
 }
@@ -369,7 +423,7 @@ bool portal_terminals_commands(portal_text *json, portal_text *error)
 void portal_terminal_command(portal_string target, int status, uint64_t nanoseconds,
                              portal_string title)
 {
-    if (!commands.listening || !portal_views_find(target, PORTAL_TERMINAL, NULL)
+    if (!heard(target) || !portal_views_find(target, PORTAL_TERMINAL, NULL)
         || portal_views_fed(target))
         return;
     struct json json = {0};

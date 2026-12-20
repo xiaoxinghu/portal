@@ -638,7 +638,7 @@ static void test_commands_wait_for_emacs_while_it_listens(void)
        Emacs receives them all at once in the order they ended, whichever
        terminal each ended in.  A status the engine did not give is left
        out, and a title may hold anything. */
-    portal_terminals_command_events(true);
+    CHECK(portal_terminals_command_events(NULL, true, &error));
     CHECK(portal_terminal_commands_wanted());
     portal_terminal_command(text(terminal), 0, 1500000000, text("make"));
     portal_terminal_command(text(other), 3, 20, text("cc count.c"));
@@ -686,18 +686,74 @@ static void test_commands_wait_for_emacs_while_it_listens(void)
        ones are not kept, until it listens again. */
     portal_terminal_command(text(terminal), 0, 1, text("waiting"));
     CHECK(sent(record));
-    portal_terminals_command_events(false);
+    CHECK(portal_terminals_command_events(NULL, false, &error));
     CHECK(!portal_terminal_commands_wanted());
     CHECK(commands_are("[]", NULL));
     portal_terminal_command(text(terminal), 0, 1, text("unheard"));
     CHECK(sent(""));
-    portal_terminals_command_events(true);
+    CHECK(portal_terminals_command_events(NULL, true, &error));
     CHECK(commands_are("[]", NULL));
     portal_terminal_command(text(terminal), 1, 2, text("heard"));
     CHECK(sent(record));
     CHECK(commands_are("[{\"target\":\"%s\",\"exit\":1,\"nanoseconds\":2,\"title\":\"heard\"}]",
                        (const char *[]) {terminal}));
-    portal_terminals_command_events(false);
+    CHECK(portal_terminals_command_events(NULL, false, &error));
+    /* Asked for one terminal alone, only its commands are kept: another's
+       that ended meanwhile is not there for whoever asks for that one
+       later. */
+    char *third = open_in("/");
+    char record_third[64];
+    snprintf(record_third, sizeof record_third, "command %s\n", third);
+    portal_string one = text(terminal), two = text(third);
+    CHECK(portal_terminals_command_events(&one, true, &error));
+    CHECK(portal_terminals_command_events(&one, true, &error));
+    CHECK(portal_terminal_commands_wanted());
+    portal_terminal_command(text(third), 0, 1, text("before anyone asked"));
+    portal_terminal_command(text(terminal), 0, 1, text("mine"));
+    CHECK(sent(record));
+    CHECK(portal_terminals_command_events(&two, true, &error));
+    portal_terminal_command(text(third), 0, 1, text("asked for"));
+    CHECK(sent(record_third));
+    CHECK(commands_are("[{\"target\":\"%s\",\"exit\":0,\"nanoseconds\":1,\"title\":\"mine\"},"
+                       "{\"target\":\"%s\",\"exit\":0,\"nanoseconds\":1,\"title\":\"asked for\"}]",
+                       (const char *[]) {terminal, third}));
+    /* A terminal no longer asked for loses what waits for it, and only it;
+       asked for with every terminal too, it loses nothing until neither
+       holds. */
+    portal_terminal_command(text(terminal), 0, 1, text("stays"));
+    portal_terminal_command(text(third), 0, 1, text("goes"));
+    snprintf(expected, sizeof expected, "%s%s", record, record_third);
+    CHECK(sent(expected));
+    CHECK(portal_terminals_command_events(&two, false, &error));
+    CHECK(commands_are("[{\"target\":\"%s\",\"exit\":0,\"nanoseconds\":1,\"title\":\"stays\"}]",
+                       (const char *[]) {terminal}));
+    CHECK(portal_terminals_command_events(NULL, true, &error));
+    portal_terminal_command(text(terminal), 0, 1, text("both"));
+    portal_terminal_command(text(third), 0, 1, text("every"));
+    CHECK(sent(expected));
+    CHECK(portal_terminals_command_events(NULL, false, &error));
+    CHECK(commands_are("[{\"target\":\"%s\",\"exit\":0,\"nanoseconds\":1,\"title\":\"both\"}]",
+                       (const char *[]) {terminal}));
+    CHECK(portal_terminals_command_events(&one, false, &error));
+    CHECK(!portal_terminal_commands_wanted());
+    /* Closing a view ends the asking for it, and only an open terminal can
+       be asked for; one no longer asked for need not be open. */
+    CHECK(portal_terminals_command_events(&two, true, &error));
+    char *gone = strdup(third);
+    close_view(third);
+    CHECK(!portal_terminal_commands_wanted());
+    portal_string none = text(gone), page = text(web);
+    CHECK(!portal_terminals_command_events(&none, true, &error));
+    snprintf(expected, sizeof expected, "No Portal view %s", gone);
+    CHECK(says(&error, expected));
+    CHECK(!portal_terminals_command_events(&page, true, &error));
+    snprintf(expected, sizeof expected, "No Portal view %s", web);
+    CHECK(says(&error, expected));
+    CHECK(portal_terminals_command_events(&none, false, &error));
+    CHECK(!portal_terminal_commands_wanted());
+    free(gone);
+    CHECK(sent(""));
+    CHECK(portal_terminals_command_events(NULL, false, &error));
     close_view(terminal);
     close_view(fed);
     close_view(web);

@@ -706,8 +706,16 @@ LISP_FUNCTION(Fterminal_opacity)
 
 LISP_FUNCTION(Fterminal_command_events)
 {
-    portal_terminals_command_events(env->is_not_nil(env, args[0]));
-    return symbol(env, "t");
+    portal_text target = {0}, error = {0};
+    bool every = !env->is_not_nil(env, args[0]);
+    if (!every && !read_text(env, args[0], &target))
+        return NULL;
+    portal_string one = borrow(target);
+    emacs_value result = done(env, portal_terminals_command_events(every ? NULL : &one,
+                                                                   env->is_not_nil(env, args[1]),
+                                                                   &error), &error);
+    free(target.data);
+    return result;
 }
 
 LISP_FUNCTION(Fterminal_grid)
@@ -1145,8 +1153,9 @@ static const struct export {
     {"portal--terminal-text", 1, 1, STRINGS_FUNCTION(terminal_text, RESULT_STRING),
      "Select all of TARGET's scrollback and return its text. Leaves the native selection "
      "active."},
-    {"portal--terminal-command-events", 1, 1, Fterminal_command_events, NULL,
-     "Keep each command that ends in a terminal for Emacs if LISTEN is non-nil; else keep none."},
+    {"portal--terminal-command-events", 2, 2, Fterminal_command_events, NULL,
+     "Keep each command that ends in terminal TARGET for Emacs if LISTEN is non-nil; else no "
+     "longer. A nil TARGET is every terminal, asked for apart from each one."},
     {"portal--terminal-commands", 0, 0, STRINGS_FUNCTION(terminal_commands, RESULT_JSON),
      "Return the commands that ended in terminals and wait, oldest first; they wait no longer."},
     {"portal--terminal-bindings", 1, 1, Fterminal_bindings, NULL,

@@ -320,10 +320,13 @@ ran in, once for each command, in the order they ended, across terminals too:
   of a recorded session does, reports the commands in it again. That is
   why a [Rex block](rex.md#portals-terminal-commands), whose server sends
   output again, reports none, whatever its shell marks.
-- **Only while something listens.** Portal asks its terminals for commands
-  only while the hook holds a function, for every terminal or, added with
-  `add-hook`'s LOCAL argument, in the buffer of a terminal that is still
-  open. One that ended before is not reported later.
+- **Only where something listens.** Portal asks a terminal for its commands
+  only while a function would hear of them: one on the hook for every
+  terminal or, added with `add-hook`'s LOCAL argument, one in that
+  terminal's buffer. A command that ended in a terminal nobody listened to
+  is never reported, whoever listens later. One that ended in a terminal
+  somebody did listen to is heard by the functions on the hook when it
+  runs, a moment later, so by one added in between as well.
 - **The functions run from a process filter**, when Emacs next reads from
   the native module. They must not prompt, and a slow one holds up every
   native view. An error in one is shown as a message; later commands are

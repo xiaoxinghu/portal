@@ -28,7 +28,7 @@
     (portal--terminal-cells 4 . 4) (portal--terminal-highlight 4 . 4)
     (portal--terminal-scroll 3 . 3) (portal--terminal-find 2 . 2)
     (portal--terminal-find-step 2 . 2)
-    (portal--terminal-command-events 1 . 1) (portal--terminal-commands 0 . 0)
+    (portal--terminal-command-events 2 . 2) (portal--terminal-commands 0 . 0)
     (portal--terminal-bindings 1 . 1)
     (portal--input 2 . 3) (portal--input-escape-key 2 . 2)
     (portal--input-double-escape 1 . 1))
@@ -352,17 +352,18 @@
   ;; The fake's Enter ends a command, as a shell's integration reports one:
   ;; status 0 after a millisecond, titled by the line.
   (let ((terminal (portal--open "terminal" '(:directory "/")))
-        (other (portal--open "terminal" '(:directory "/"))))
+        (other (portal--open "terminal" '(:directory "/")))
+        (web (portal--open "web" nil)))
     (unwind-protect
         (progn
           ;; Not asked for, none is kept.
           (should (portal--terminal-paste terminal "unheard" t))
           (should-not (portal--terminal-commands))
-          (should (eq (portal--terminal-command-events t) t))
+          ;; Asked for every terminal's: in the order they ended.
+          (should (eq (portal--terminal-command-events nil t) t))
           (should (portal--terminal-paste terminal "make" t))
           (should (portal--terminal-paste other "ls" t))
           (should (portal--terminal-paste terminal "cc \"é\".c" t))
-          ;; Every terminal's, in the order they ended.
           (should (equal (portal--terminal-commands)
                          `((:target ,terminal :exit 0 :nanoseconds 1000000 :title "make")
                            (:target ,other :exit 0 :nanoseconds 1000000 :title "ls")
@@ -371,12 +372,27 @@
           (should-not (portal--terminal-commands))
           ;; No longer asked for, those that wait are gone.
           (should (portal--terminal-paste terminal "dropped" t))
-          (should (eq (portal--terminal-command-events nil) t))
+          (should (eq (portal--terminal-command-events nil nil) t))
           (should-not (portal--terminal-commands))
+          ;; Asked for one terminal's, the other's are not kept.
+          (should (eq (portal--terminal-command-events other t) t))
+          (should (portal--terminal-paste terminal "not mine" t))
+          (should (portal--terminal-paste other "mine" t))
+          (should (equal (portal--terminal-commands)
+                         `((:target ,other :exit 0 :nanoseconds 1000000 :title "mine"))))
+          (should (eq (portal--terminal-command-events other nil) t))
+          (should (portal--terminal-paste other "no longer" t))
+          (should-not (portal--terminal-commands))
+          ;; Only an open terminal can be asked for.
+          (should-error (portal--terminal-command-events web t))
+          (should-error (portal--terminal-command-events "terminal:0" t))
+          (should (eq (portal--terminal-command-events "terminal:0" nil) t))
+          (should-error (portal--terminal-command-events 3 t))
           (should-error (portal--terminal-commands terminal) :type 'wrong-number-of-arguments))
-      (portal--terminal-command-events nil)
+      (portal--terminal-command-events nil nil)
       (portal--close terminal)
-      (portal--close other))))
+      (portal--close other)
+      (portal--close web))))
 
 (ert-deftest portal-module-optional-arguments ()
   (let ((terminal (portal--open "terminal" '(:directory "/"))))

@@ -21,7 +21,7 @@
 (declare-function portal--terminal-grid "portal-terminal" (target))
 (declare-function portal--terminal-cells "portal-terminal" (target columns first last))
 (declare-function portal--inspect "portal-view" (target))
-(declare-function portal--terminal-command-events "portal-terminal" (listen))
+(declare-function portal--terminal-command-events "portal-terminal" (target listen))
 (declare-function portal--terminal-commands "portal-terminal" ())
 
 (defvar-local portal-terminal--last-buffer nil)
@@ -552,47 +552,67 @@ replayed, nor on Linux yet.  The hook carries no output: read the
 terminal's text for that.
 
 Add functions with `add-hook', for every terminal or, with its LOCAL
-argument, in one terminal's buffer.  Portal asks the terminals for
-commands only while the hook holds a function, so one that ended before
-is not reported.  The functions run from a process filter, when Emacs
-next reads from the native module: they must not prompt, and a slow one
-delays every native view.  An error in one is shown as a message, and
-later commands are still reported.")
+argument, in one terminal's buffer.  Portal asks a terminal for its
+commands only while a function would hear of them, one for every
+terminal or one of that terminal's buffer: a command that ended in a
+terminal nobody listened to is never reported, whoever listens later.
+The functions run from a process filter, when Emacs next reads from the
+native module: they must not prompt, and a slow one delays every native
+view.  An error in one is shown as a message, and later commands are
+still reported.")
 
 (defvar portal-terminal--command-listening nil
-  "Whether the native module was last told to keep commands that end.")
+  "Whether the native module was last told to keep every terminal's commands.
+It is, while the default value of `portal-terminal-command-functions'
+holds a function.")
+(defvar-local portal-terminal--command-heard nil
+  "The target whose commands the native module was told to keep for this buffer.
+It is, while the buffer's own value of `portal-terminal-command-functions'
+holds a function; nil otherwise.")
+(defvar portal-terminal--command-queue nil
+  "Commands taken from the native module and not yet run, oldest first.")
+(defvar portal-terminal--command-running nil
+  "Non-nil while `portal-terminal--commands' runs the functions.")
 
 (defun portal-terminal--hook-functions-p (value)
-  "Return non-nil if VALUE, the value of a hook, holds a function."
-  (if (and (listp value) (not (functionp value)))
-      (cl-some (lambda (function) (not (eq function t))) value)
-    t))
+  "Return t if VALUE, the value of a hook, holds a function."
+  (and (if (and (listp value) (not (functionp value)))
+           (cl-some (lambda (function) (not (eq function t))) value)
+         t)
+       t))
 
 (defun portal-terminal--command-sync (&optional change)
-  "Have the native module keep commands that end only while a function wants them.
-That is while `portal-terminal-command-functions' holds a function, by
-default or in a terminal's buffer.  CHANGE is (WHERE . VALUE) for a value
-the hook is about to take: its default for a nil WHERE, or its value in
-the buffer WHERE."
-  (let ((listen
-         (and (or (portal-terminal--hook-functions-p
-                   (if (and change (null (car change)))
-                       (cdr change)
-                     (and (default-boundp 'portal-terminal-command-functions)
-                          (default-value 'portal-terminal-command-functions))))
-                  (cl-some
-                   (lambda (buffer)
-                     (portal-terminal--hook-functions-p
-                      (if (and change (eq buffer (car change)))
-                          (cdr change)
-                        (and (local-variable-p 'portal-terminal-command-functions buffer)
-                             (buffer-local-value 'portal-terminal-command-functions buffer)))))
-                   (portal-view-buffers 'terminal)))
-              t)))
-    (when (and (fboundp 'portal--terminal-command-events)
-               (not (eq listen portal-terminal--command-listening)))
-      (portal--terminal-command-events listen)
-      (setq portal-terminal--command-listening listen))))
+  "Have the native module keep the commands some function wants, no others.
+Those of every terminal while the default value of
+`portal-terminal-command-functions' holds a function, and besides those of
+each terminal whose buffer's own value does.  The module keeps a command
+only if it was asked for its terminal's when the command ended, so a
+function added later never hears of one that ended in a terminal nobody
+listened to.  CHANGE is (WHERE . VALUE) for a value the hook is about to
+take: its default for a nil WHERE, or its value in the buffer WHERE."
+  (when (fboundp 'portal--terminal-command-events)
+    (let ((every (portal-terminal--hook-functions-p
+                  (if (and change (null (car change)))
+                      (cdr change)
+                    (and (default-boundp 'portal-terminal-command-functions)
+                         (default-value 'portal-terminal-command-functions))))))
+      (unless (eq every portal-terminal--command-listening)
+        (portal--terminal-command-events nil every)
+        (setq portal-terminal--command-listening every)))
+    (dolist (buffer (portal-view-buffers 'terminal))
+      (let* ((target (buffer-local-value 'portal-view--target buffer))
+             (heard (and (portal-terminal--hook-functions-p
+                          (if (and change (eq buffer (car change)))
+                              (cdr change)
+                            (and (local-variable-p 'portal-terminal-command-functions buffer)
+                                 (buffer-local-value 'portal-terminal-command-functions buffer))))
+                         target)))
+        (unless (equal heard (buffer-local-value 'portal-terminal--command-heard buffer))
+          ;; This runs where the hook is set: a failure must not stop that.
+          (with-demoted-errors "Portal terminal commands: %S"
+            (portal--terminal-command-events target (and heard t))
+            (with-current-buffer buffer
+              (setq portal-terminal--command-heard heard))))))))
 
 (defun portal-terminal--command-functions-changed (_symbol value operation where)
   "Follow `portal-terminal-command-functions' taking VALUE in WHERE on OPERATION."
@@ -607,24 +627,34 @@ the buffer WHERE."
 On the native module's `command' record.  Every command that waits is
 taken, whichever terminal it ended in, so that the functions hear those
 of several terminals in the order they ended; each is run in its
-terminal's buffer."
-  (dolist (command (portal--terminal-commands))
-    ;; A function may have closed the terminal of a later one.
-    (when-let* ((buffer (portal-view--target-buffer (plist-get command :target))))
-      (with-current-buffer buffer
-        (let ((title (plist-get command :title)))
-          (with-demoted-errors "Portal terminal command: %S"
-            (run-hook-with-args
-             'portal-terminal-command-functions
-             (list :exit (plist-get command :exit)
-                   :duration (/ (plist-get command :nanoseconds) 1e9)
-                   :title (and (stringp title) (not (string-empty-p title)) title)))))))))
+terminal's buffer.  A function that lets Emacs read from the module, as
+`accept-process-output' does, brings this here again: what that call
+takes waits behind what this one still has to run."
+  (setq portal-terminal--command-queue
+        (nconc portal-terminal--command-queue (portal--terminal-commands)))
+  (unless portal-terminal--command-running
+    (let ((portal-terminal--command-running t))
+      (while portal-terminal--command-queue
+        (let ((command (pop portal-terminal--command-queue)))
+          ;; A function may have closed the terminal of a later one.
+          (when-let* ((buffer (portal-view--target-buffer (plist-get command :target))))
+            (with-current-buffer buffer
+              (let ((title (plist-get command :title)))
+                (with-demoted-errors "Portal terminal command: %S"
+                  (run-hook-with-args
+                   'portal-terminal-command-functions
+                   (list :exit (plist-get command :exit)
+                         :duration (/ (plist-get command :nanoseconds) 1e9)
+                         :title (and (stringp title) (not (string-empty-p title)) title))))))))))))
 
 (setf (alist-get "command" portal-view-record-handlers nil nil #'equal)
       #'portal-terminal--commands)
-;; A view that closes takes its buffer's own functions from the count; the
-;; variable's watcher hears nothing of that.
-(add-hook 'portal-view-close-hook #'portal-terminal--command-sync)
+
+(defun portal-terminal--command-closed ()
+  "Forget that the native module kept commands for the current buffer.
+On `portal-view-close-hook': the module stops by itself when a view closes."
+  (setq portal-terminal--command-heard nil))
+(add-hook 'portal-view-close-hook #'portal-terminal--command-closed)
 
 (defun portal-terminal--project-names (roots)
   "Return an alist from each of ROOTS to a short name that tells it apart.

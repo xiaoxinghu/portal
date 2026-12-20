@@ -184,18 +184,24 @@ and the terminal's title at that moment. The platform takes the title then,
 since Ghostty reports the next prompt's in the same turn of the main thread,
 before Emacs runs. On macOS `HostedTerminal` hears of it as libghostty-spm's
 `TerminalSurfaceCommandFinishedDelegate`; the Linux backend does not call it
-yet. The rest is the core's rule. It keeps a command only while Lisp
-listens, which `portal--terminal-command-events` turns on and off as
+yet. The rest is the core's rule. It keeps a command only if Lisp listens
+to its terminal when it ends. `portal--terminal-command-events` turns that
+on and off: for every terminal as the default value of
 `portal-terminal-command-functions` gains its first function and loses its
-last, so a terminal nobody follows queues nothing; the platform asks
-`portal_terminal_commands_wanted` first, and prepares nothing either. It
-keeps none for a [fed terminal](#rex-connections), whose output may be a
-replay. Each kept command waits in the core, with one `command TARGET`
-record for it: unlike a title, a command is an event, so none replaces
-another. On a record `portal--terminal-commands` hands over every command
-that waits, oldest first, whichever terminal each ended in, so those of
-several terminals reach Lisp in the order they ended, and a later record
-may find none left. Closing a view drops what waits for it.
+last, and for one terminal as its buffer's own value does. So a terminal
+nobody follows queues nothing, and a function added later never hears of a
+command that ended in one; while Lisp listens to no terminal the platform,
+which asks `portal_terminal_commands_wanted` first, prepares nothing
+either. The core keeps none for a [fed terminal](#rex-connections), whose
+output may be a replay. Each kept command waits in the core, with one
+`command TARGET` record for it: unlike a title, a command is an event, so
+none replaces another. On a record `portal--terminal-commands` hands over
+every command that waits, oldest first, whichever terminal each ended in,
+so those of several terminals reach Lisp in the order they ended, and a
+later record may find none left. Lisp runs the functions for one command
+at a time: when one of them lets Emacs read the pipe again, what arrives
+then waits behind what was already taken. Closing a view drops what waits
+for it and ends the listening to it.
 [The terminal guide](terminals.md#when-a-command-ends) says what Lisp makes
 of them.
 

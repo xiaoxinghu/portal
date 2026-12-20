@@ -688,16 +688,17 @@ void portal_terminal_changed(portal_string target);
    taken before whatever sets the next one, as the next prompt does.  Call
    it once for each such command, in the order they ended, and never for a
    fed terminal, whose output may be a replay of commands that ended long
-   ago.  While Lisp has asked for them (terminals.h) the core keeps each
-   for Emacs and tells it with a "command TARGET" record; otherwise it
-   keeps nothing.  The core ignores a call for a target that names no open
+   ago.  While Lisp has asked for that terminal's (terminals.h) the core
+   keeps each for Emacs and tells it with a "command TARGET" record;
+   otherwise it keeps nothing.  The core ignores a call for a target that names no open
    terminal, and one for a fed terminal.  Only the macOS backend calls it
    so far. */
 void portal_terminal_command(portal_string target, int status, uint64_t nanoseconds,
                              portal_string title);
-/* Whether the core would keep a command that ends now.  While it would
-   not, a platform need not prepare one: a terminal nobody follows should
-   cost nothing when its commands end, not even a copy of its title. */
+/* Whether the core would keep a command that ends now in some terminal.
+   While it would not, a platform need not prepare one: with nobody
+   following any terminal, a command that ends should cost nothing, not
+   even a copy of its title. */
 bool portal_terminal_commands_wanted(void);
 /* TARGET, a fed terminal, would write LENGTH BYTES, any bytes, to its
    program: keys it encoded, a mouse report, a paste or a report of its
