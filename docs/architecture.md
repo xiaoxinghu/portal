@@ -261,13 +261,28 @@ The core also owns zoom per site and finding's results. Lisp gives a host a
 level with `portal--web-zoom HOST PERCENT`; the core keeps the levels, shows
 every open page from that host at its level, and on each page commit applies
 the new page's host's level, so navigation and new views follow the site.
-Pages without a host share `""`. `portal--web-find` asks the platform to find
-text its own way, with a token, and notes the page's generation; only the
-latest find's result reaches Emacs, and only while that page is still the
-view's, as a `found TARGET FOUND INDEX COUNT PAGE WRAPPED` record: FOUND is
+Pages without a host share `""`.
+
+`portal--web-find` returns a token. The core gives each new search or explicit
+move its own origin and direction. Edits and acceptance share that origin,
+so even a request that replaces the first waiting edit can place the start.
+Each platform serializes WebKit searches and replaces a pending edit for the
+same origin. Explicit moves stay in order. Accepting unchanged text counts
+matches after the preceding search finishes without moving the selection.
+This also works where a script cannot place a caret, such as in a PDF.
+
+The shared `native/Core/scripts/find.js` keeps the starting range and previous
+selection in the page's isolated world. It follows the selected frame where
+the document is accessible. A failed or cancelled search asks the script to
+restore the selection if it has been cleared. The request token keeps a late
+restore from interfering with a newer search.
+
+Only the latest result on the same page reaches Emacs. Lisp checks the token
+again before display in case another edit overtook a report in the pipe.
+In the `found TARGET FOUND INDEX COUNT PAGE WRAPPED TOKEN` record, FOUND is
 `1` or `0`, INDEX the selected match's position from 1, 0 when the platform
-cannot tell, COUNT the matches, -1 when the platform cannot count and 1001
-past `PORTAL_WEB_FIND_MAX`, PAGE that generation, which every commit
+cannot tell, COUNT the matches, -1 when the platform cannot count, or
+`100+` while typing and `1000+` otherwise when capped, PAGE the generation, which every commit
 changes, reloads included, and WRAPPED `1` when finding went around the
 page's end to reach the match, `0` when not, and `-1` without an INDEX. The
 platform says whether a find wrapped, as only it knows where the find
@@ -1155,8 +1170,8 @@ browser.
 A find puts the selection where finding starts, from what is on screen,
 with a script of its own world, as macOS does, and WebKit then selects the
 next match and counts them; it does not say which of them is selected, so
-the index is unknown, as with macOS's public find. A failed find clears
-the selection, in WebCore, on both. Appearance is WebKit's dark mode,
+the index is unknown, as with macOS's public find. Both restore the selection
+after WebCore clears it on failure. Appearance is WebKit's dark mode,
 which is the process's, its primary display's setting, so every page
 shows the appearance set last; the system's is the desktop's, which the
 XDG desktop portal says and terminals follow too. Opacity below 1 clears

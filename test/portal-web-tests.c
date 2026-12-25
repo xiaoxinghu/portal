@@ -1066,72 +1066,72 @@ static void test_finding(void)
     portal_text error = {0};
     char *web = open_web(false);
     struct portal_fake_calls before = portal_fake_calls();
-    CHECK(!portal_web_views_find(text(web), text(""), false, false, &error));
+    CHECK(!portal_web_views_find(text(web), text(""), false, false, FIND_ONCE, &error));
     CHECK(says(&error, "Nothing to find"));
-    CHECK(!portal_web_views_find(text("web:0"), text("apple"), false, false, &error));
+    CHECK(!portal_web_views_find(text("web:0"), text("apple"), false, false, FIND_ONCE, &error));
     CHECK(says(&error, "No Portal view web:0"));
     CHECK(same_calls(portal_fake_calls(), before));
 
-    CHECK(portal_web_views_find(text(web), text("apple"), false, false, &error));
+    CHECK(portal_web_views_find(text(web), text("apple"), false, false, FIND_ONCE, &error));
     CHECK(shows(web, "\"finds\":\"apple forward nocase\"", "\"find\":1", NULL));
     CHECK(sent(web, ""));
     portal_web_found(text(web), 1, 3, 12, -1);
-    CHECK(sent(web, "found %s 1 3 12 1 -1\n"));
+    CHECK(sent(web, "found %s 1 3 12 1 -1 1\n"));
     /* Whether finding wrapped, where the platform knows. */
     portal_web_found(text(web), 1, 1, 12, 1);
-    CHECK(sent(web, "found %s 1 1 12 1 1\n"));
+    CHECK(sent(web, "found %s 1 1 12 1 1 1\n"));
     portal_web_found(text(web), 1, 4, 12, 0);
-    CHECK(sent(web, "found %s 1 4 12 1 0\n"));
+    CHECK(sent(web, "found %s 1 4 12 1 0 1\n"));
     /* It means nothing without the match's place, or past the count. */
     portal_web_found(text(web), 1, 0, 12, 1);
-    CHECK(sent(web, "found %s 1 0 12 1 -1\n"));
+    CHECK(sent(web, "found %s 1 0 12 1 -1 1\n"));
     portal_web_found(text(web), 1, 3, PORTAL_WEB_FIND_MAX + 1, 1);
-    CHECK(sent(web, "found %s 1 0 1001 1 -1\n"));
+    CHECK(sent(web, "found %s 1 0 1000+ 1 -1 1\n"));
     portal_web_found(text(web), 1, 3, 12, 7);
-    CHECK(sent(web, "found %s 1 3 12 1 -1\n"));
+    CHECK(sent(web, "found %s 1 3 12 1 -1 1\n"));
     /* Found with no count, and more matches than a platform counts. */
     portal_web_found(text(web), 1, 0, -1, -1);
-    CHECK(sent(web, "found %s 1 0 -1 1 -1\n"));
+    CHECK(sent(web, "found %s 1 0 -1 1 -1 1\n"));
     portal_web_found(text(web), 1, 0, PORTAL_WEB_FIND_MAX + 1, -1);
-    CHECK(sent(web, "found %s 1 0 1001 1 -1\n"));
+    CHECK(sent(web, "found %s 1 0 1000+ 1 -1 1\n"));
     portal_web_found(text(web), 1, 0, 4294967295, -1);
-    CHECK(sent(web, "found %s 1 0 1001 1 -1\n"));
+    CHECK(sent(web, "found %s 1 0 1000+ 1 -1 1\n"));
 
     /* The user typed on before the first find finished. */
-    CHECK(portal_web_views_find(text(web), text("Apple"), true, true, &error));
-    CHECK(portal_web_views_find(text(web), text("Apples"), false, true, &error));
+    CHECK(portal_web_views_find(text(web), text("Apple"), true, true, FIND_ONCE, &error));
+    CHECK(portal_web_views_find(text(web), text("Apples"), false, true, FIND_ONCE, &error));
     CHECK(shows(web, "\"finds\":\"apple forward nocase,Apple backward case,Apples forward case\"",
                 "\"find\":3", NULL));
     portal_web_found(text(web), 2, 1, 4, -1);
     CHECK(sent(web, ""));
     portal_web_found(text(web), 3, 0, 0, -1);
-    CHECK(sent(web, "found %s 0 0 0 1 -1\n"));
+    CHECK(sent(web, "found %s 0 0 0 1 -1 3\n"));
 
     /* A find the platform refuses is no find: the one before stays latest. */
     portal_fake_refuse(true);
-    CHECK(!portal_web_views_find(text(web), text("pear"), false, false, &error));
+    CHECK(!portal_web_views_find(text(web), text("pear"), false, false, FIND_ONCE, &error));
     CHECK(says(&error, "The fake refuses to run view primitives"));
     portal_fake_refuse(false);
     portal_web_found(text(web), 3, 2, 2, -1);
-    CHECK(sent(web, "found %s 1 2 2 1 -1\n"));
+    CHECK(sent(web, "found %s 1 2 2 1 -1 3\n"));
 
     /* Each page committed, even the same one again, is a new generation. */
     portal_web_committed(text(web), text("https://example.com/"));
     portal_web_committed(text(web), text("https://example.com/"));
     CHECK(sent(web, ""));
-    CHECK(portal_web_views_find(text(web), text("pear"), false, false, &error));
+    CHECK(portal_web_views_find(text(web), text("pear"), false, false, FIND_ONCE, &error));
     portal_web_found(text(web), 4, 1, 2, -1);
-    CHECK(sent(web, "found %s 1 1 2 3 -1\n"));
+    CHECK(sent(web, "found %s 1 1 2 3 -1 4\n"));
     /* A result for a page that has gone since is dropped: it is about a
        page Emacs no longer sees, even the same URL reloaded. */
-    CHECK(portal_web_views_find(text(web), text("pear"), false, false, &error));
+    CHECK(portal_web_views_find(text(web), text("pear"), false, false, FIND_ONCE, &error));
     portal_web_committed(text(web), text("https://example.com/"));
     portal_web_found(text(web), 5, 2, 2, -1);
     CHECK(sent(web, ""));
     /* The next find goes to the new page, and names it. */
-    CHECK(portal_web_views_find(text(web), text("pear"), false, false, &error));
+    CHECK(portal_web_views_find(text(web), text("pear"), false, false, FIND_ONCE, &error));
     portal_web_found(text(web), 6, 1, 2, -1);
-    CHECK(sent(web, "found %s 1 1 2 4 -1\n"));
+    CHECK(sent(web, "found %s 1 1 2 4 -1 6\n"));
 
     /* Finding done reaches the page; another kind of view has no finding. */
     CHECK(portal_web_views_find_done(text(web), &error));
@@ -1152,6 +1152,44 @@ static void test_finding(void)
     CHECK(!portal_web_views_find_done(text(closed), &error));
     CHECK(says(&error, message));
     free(closed);
+}
+
+/* Edits carry the same starting point even when the platform skips a
+   waiting find. Moves change the start and direction. */
+static void test_incremental_find(void)
+{
+    portal_text error = {0};
+    char *web = open_web(false);
+    CHECK(portal_web_views_find(text(web), text("a"), false, false, FIND_TYPE, &error) == 1);
+    CHECK(portal_web_views_find(text(web), text("ap"), false, false, FIND_TYPE, &error) == 2);
+    CHECK(shows(web, "\"origin\":1", "\"limit\":100", NULL));
+    portal_web_found(text(web), 2, 3, 101, 0);
+    CHECK(sent(web, "found %s 1 0 100+ 1 -1 2\n"));
+    CHECK(portal_web_views_find(text(web), text("ap"), true, false, FIND_MOVE, &error) == 3);
+    CHECK(shows(web, "\"origin\":3", "\"limit\":1000", NULL));
+    CHECK(portal_web_views_find(text(web), text("app"), false, false, FIND_TYPE, &error) == 4);
+    CHECK(shows(web, "\"origin\":3", "\"limit\":100", "app backward nocase", NULL));
+    CHECK(portal_web_views_find(text(web), text("app"), false, false, FIND_ACCEPT, &error) == 5);
+    CHECK(shows(web, "\"origin\":3", "\"limit\":1000", "\"recount\":1", NULL));
+    portal_web_found(text(web), 5, 2, 101, 0);
+    CHECK(sent(web, "found %s 1 2 101 1 0 5\n"));
+
+    CHECK(portal_web_views_find(text(web), text("a"), false, false, FIND_TYPE, &error) == 6);
+    CHECK(shows(web, "\"origin\":6", "a forward nocase", NULL));
+    CHECK(portal_web_views_find_done(text(web), &error));
+    portal_web_found(text(web), 6, 1, 1, 0);
+    CHECK(sent(web, ""));
+    uint64_t token = portal_web_views_find(text(web), text("a"), true, false, FIND_TYPE, &error);
+    CHECK(token > 6);
+    portal_web_committed(text(web), text("https://example.com/"));
+    CHECK(portal_web_views_find(text(web), text("ap"), false, false, FIND_TYPE, &error));
+    CHECK(shows(web, "ap forward nocase", NULL));
+    CHECK(portal_web_views_find(text(web), text("apple"), false, false, FIND_ACCEPT, &error));
+    CHECK(shows(web, "\"recount\":0", NULL));
+    CHECK(portal_web_views_find(text(web), text("ap"), true, false, FIND_MOVE, &error));
+    CHECK(portal_web_views_find(text(web), text("ap"), false, false, FIND_ACCEPT, &error));
+    CHECK(shows(web, "\"recount\":1", NULL));
+    close_view(web);
 }
 
 /* Emacs prints a page to a file it names, and hears how printing ended
@@ -1413,6 +1451,7 @@ int main(void)
     test_windows_that_do_not_open();
     test_downloads();
     test_finding();
+    test_incremental_find();
     test_printing();
     test_zoom_per_host();
     test_camera_and_microphone();

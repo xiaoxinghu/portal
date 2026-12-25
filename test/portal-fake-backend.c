@@ -934,17 +934,19 @@ bool portal_web_set_opacity(portal_view *web, double opacity, portal_text *error
 
 /* A page records each find in "finds", such as "apple forward case",
    and its token in "find"; tests report the result as a platform does. */
-bool portal_web_find(portal_view *web, portal_string text, bool backward, bool case_sensitive,
-                     uint64_t token, portal_text *error)
+bool portal_web_find(portal_view *web, portal_string text, portal_find request, portal_text *error)
 {
     if (!usable(web, PORTAL_WEB, error) || refused(error))
         return false;
     calls.found++;
     char find[256];
     snprintf(find, sizeof find, "%.*s %s %s", (int) text.length, text.data,
-             backward ? "backward" : "forward", case_sensitive ? "case" : "nocase");
+             request.backward ? "backward" : "forward", request.case_sensitive ? "case" : "nocase");
     append(web, "finds", ",", find, strlen(find)); /* Tests find short texts. */
-    set_integer(web, "find", (int64_t) token);
+    set_integer(web, "find", (int64_t) request.token);
+    set_integer(web, "origin", (int64_t) request.origin);
+    set_integer(web, "limit", request.limit);
+    set_integer(web, "recount", request.recount);
     return true;
 }
 

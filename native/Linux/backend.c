@@ -605,6 +605,7 @@ static const struct portal_web_host web_host = {
     .closed = portal_web_closed,
     .found = portal_web_found,
     .media = portal_web_media,
+    .find_script = portal_web_find_script,
     .links_script = portal_web_links_script,
     .ask = portal_web_ask,
     .copied = portal_web_copied,
@@ -799,11 +800,10 @@ bool portal_web_create_window(portal_view *opener, portal_string target, void *r
     return made;
 }
 
-bool portal_web_find(portal_view *web, portal_string text, bool backward, bool case_sensitive,
-                     uint64_t token, portal_text *error)
+bool portal_web_find(portal_view *web, portal_string text, portal_find request, portal_text *error)
 {
     const struct portal_web_object *object = page_of(web, error);
-    return object && object->find(web, text, backward, case_sensitive, token, error);
+    return object && object->find(web, text, request, error);
 }
 
 bool portal_web_find_done(portal_view *web, portal_text *error)

@@ -257,14 +257,32 @@ bool portal_web_set_opacity(portal_view *web, double opacity, portal_text *error
    portal_view_create, and it is the core's to destroy in the same way. */
 bool portal_web_create_window(portal_view *opener, portal_string target, void *request,
                               portal_view **view, portal_text *error);
+/* Equal origins reuse the same starting caret, even if a later edit
+   replaces the first waiting request. Only typing may be coalesced. */
+typedef struct {
+    uint64_t token, origin;
+    unsigned limit;
+    bool backward, case_sensitive, typing;
+    bool recount; /* Count the preceding search without moving its selection. */
+} portal_find;
+
+/* A move needs the match before it. A recount needs the search it
+   accepts. Only a newer edit can discard a pending edit. */
+static inline bool portal_find_replaces(portal_find next, portal_find pending)
+{
+    return next.typing && pending.typing && next.origin == pending.origin;
+}
+
+/* Script body for the isolated find world, shared by both WebKits. */
+portal_string portal_web_find_script(void);
+
 /* Find TEXT, which is not empty, in WEB's page as the platform's own find
    in page does, and highlight the match its way: the next match after the
-   page's selection, or the previous one when BACKWARD, wrapping around the
-   page's ends, and ignoring case unless CASE_SENSITIVE.  Leave the keyboard
+   page's selection, or the previous one when REQUEST.backward, wrapping at
+   the ends and ignoring case unless REQUEST.case_sensitive. Leave the keyboard
    where it is.  Finding finishes after this call returns: report how it
-   went with portal_web_found and TOKEN. */
-bool portal_web_find(portal_view *web, portal_string text, bool backward, bool case_sensitive,
-                     uint64_t token, portal_text *error);
+   went with portal_web_found and REQUEST.token, counting up to REQUEST.limit. */
+bool portal_web_find(portal_view *web, portal_string text, portal_find request, portal_text *error);
 /* Finding in WEB's page is done for now: clear what finding shows in it,
    such as the highlighted matches, and leave its selection where the last
    find left it, for the next find to start from. */
@@ -941,7 +959,7 @@ void portal_web_failed(portal_string target, uint64_t token, portal_string messa
    matches, or 0 for no match or when the platform cannot tell: never a
    guess, so that Emacs shows only a true position.  COUNT is the
    number of matches, 0 for none: -1 when the platform cannot count them, and
-   PORTAL_WEB_FIND_MAX + 1 when there are more than PORTAL_WEB_FIND_MAX.
+   a value above the requested limit when the list was capped.
    WRAPPED is 1 when finding went past the page's end to its start, or its
    start to its end going backward, to reach the match, 0 when it did not,
    and -1 when the platform cannot tell; it counts only with an INDEX. */

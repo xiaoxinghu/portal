@@ -15,7 +15,7 @@
 
 #include "linux.h"
 
-enum { PORTAL_WEB_INTERFACE = 3 };
+enum { PORTAL_WEB_INTERFACE = 4 };
 
 /* What the page calls in portal.so: linux.h's functions of those names. */
 struct portal_web_host {
@@ -58,6 +58,7 @@ struct portal_web_host {
                   int wrapped);
     portal_permission (*media)(portal_string target, portal_string origin, portal_string frame,
                                unsigned devices);
+    portal_string (*find_script)(void);
     portal_string (*links_script)(void);
     void (*ask)(portal_string target, portal_string json);
     void (*copied)(portal_string target, portal_string text);
@@ -86,8 +87,8 @@ struct portal_web_object {
     bool (*set_appearance)(struct portal_view *view, portal_appearance appearance,
                            portal_text *error);
     bool (*set_opacity)(struct portal_view *view, double opacity, portal_text *error);
-    bool (*find)(struct portal_view *view, portal_string text, bool backward,
-                 bool case_sensitive, uint64_t token, portal_text *error);
+    bool (*find)(struct portal_view *view, portal_string text, portal_find request,
+                 portal_text *error);
     bool (*find_done)(struct portal_view *view, portal_text *error);
     bool (*set_zoom)(struct portal_view *view, double factor, portal_text *error);
     bool (*answer)(struct portal_view *view, uint64_t question, int64_t choice,

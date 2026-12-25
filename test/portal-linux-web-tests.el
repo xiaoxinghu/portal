@@ -679,13 +679,13 @@ setInterval(() => {
   "A page with apples to find, which says what is selected, the appearance
 it sees and its width.")
 
-(defun portal-linux-web--find (target text &optional backward case-sensitive)
+(defun portal-linux-web--find (target text &optional backward case-sensitive action)
   "Find TEXT in TARGET's page, and return its found record's arguments."
   (let* ((found nil)
          (portal-view-record-handlers
           (cons (cons "found" (lambda (&rest arguments) (setq found arguments)))
                 portal-view-record-handlers)))
-    (portal--web-find target text backward case-sensitive)
+    (portal--web-find target text backward case-sensitive action)
     (portal-linux-gui--wait (lambda () found))
     found))
 
@@ -698,13 +698,20 @@ say which of them is selected."
                                                                   portal-linux-web--words))))
       (portal-linux-web--wait-for target :paragraph #'numberp)
       ;; Three matches, ignoring case; the index unknown.
-      (pcase-let ((`(,_ ,found ,index ,count ,_ ,wrapped) (portal-linux-web--find target "apple")))
+      (pcase-let ((`(,_ ,found ,index ,count ,_ ,wrapped ,_) (portal-linux-web--find target "apple")))
         (should (equal (list found index count wrapped) '("1" "0" "3" "-1"))))
       (portal-linux-web--wait-for target :paragraph (lambda (paragraph) (eql paragraph 0)))
       (should (equal (downcase (plist-get (portal-linux-web--seen target) :selected)) "apple"))
       ;; The next, from the selection, and around the end to the first.
-      (portal-linux-web--find target "apple")
+      (portal-linux-web--find target "apple" nil nil 'move)
       (portal-linux-web--wait-for target :paragraph (lambda (paragraph) (eql paragraph 1)))
+      (should (equal (nth 3 (portal-linux-web--find target "apple" nil nil 'accept)) "3"))
+      (portal-linux-gui--pause 0.3)
+      (should (eql (plist-get (portal-linux-web--seen target) :paragraph) 1))
+      (portal--web-find target "applex" nil nil 'type)
+      (portal--web-find-done target)
+      (portal-linux-gui--pause 0.3)
+      (should (equal (plist-get (portal-linux-web--seen target) :selected) "Apple"))
       (portal-linux-web--find target "apple")
       (portal-linux-web--wait-for target :paragraph (lambda (paragraph) (eql paragraph 2)))
       (portal-linux-web--find target "apple")
@@ -718,6 +725,10 @@ say which of them is selected."
       (pcase-let ((`(,_ ,found ,_ ,count . ,_) (portal-linux-web--find target "APPLE" nil t)))
         (should (equal (list found count) '("1" "1"))))
       (portal-linux-web--wait-for target :selected (lambda (selected) (equal selected "APPLE")))
+      ;; A failed refinement restores the selected range.
+      (portal-linux-web--find target "APPLEX" nil t 'type)
+      (portal-linux-gui--pause 0.3)
+      (should (equal (plist-get (portal-linux-web--seen target) :selected) "APPLE"))
       ;; Done finding, the selection stays for the next find.
       (portal--web-find-done target)
       (portal-linux-gui--pause 0.3)
@@ -734,7 +745,9 @@ say which of them is selected."
                             (mapconcat #'identity (make-list 1200 "pear") " "))))))
       (pcase-let ((`(,_ ,found ,_ ,count . ,_) (portal-linux-web--find target "pear")))
         (should (equal found "1"))
-        (should (= (string-to-number count) (1+ portal-web-find-max)))))))
+        (should (equal count "1000+")))
+      (should (equal (nth 3 (portal-linux-web--find target "pear" nil nil 'type)) "100+"))
+      (should (equal (nth 3 (portal-linux-web--find target "pear" nil nil 'accept)) "1000+")))))
 
 (ert-deftest portal-linux-gui-web-page-shows-its-zoom-and-the-appearance ()
   :tags '(:gui)

@@ -377,13 +377,11 @@ public func portalWebCreateWindow(_ opener: OpaquePointer, _ target: portal_stri
 }
 
 @_cdecl("portal_web_find")
-public func portalWebFind(_ web: OpaquePointer, _ text: portal_string, _ backward: Bool,
-                          _ caseSensitive: Bool, _ token: UInt64,
+public func portalWebFind(_ web: OpaquePointer, _ text: portal_string, _ request: portal_find,
                           _ error: UnsafeMutablePointer<portal_text>) -> Bool {
     let web = native(web), text = String(copying: text)
     return perform(error) {
-        try session(web, as: WebSession.self).find(text, backward: backward, caseSensitive: caseSensitive,
-                                                   token: token)
+        try session(web, as: WebSession.self).find(text, request: request)
     } != nil
 }
 

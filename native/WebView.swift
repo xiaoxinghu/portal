@@ -430,6 +430,7 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
     /// one restored from WebKit's page cache.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         finding += 1
+        waiting.removeAll()
         keepSelection()
         if let url { Core.committed(target, url: url.absoluteString) }
     }
@@ -438,8 +439,8 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
         if let offered { answer(offered, used: seen) }
         // Finds that were waiting on the page get no answer.
         finding += 1
-        running = 0
-        runNext()
+        waiting.removeAll()
+        running = nil
         Core.failed(target, token: 0, message: "The page's web process stopped.")
     }
 
@@ -486,47 +487,7 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
     /// The world of the scripts that find with, out of the page's reach.
     private static let findWorld = WKContentWorld.world(name: "portal-find")
 
-    /// Where a find starts, as isearch's point is always on screen: from a
-    /// selection that is in view, collapsed to its end going forward or its
-    /// start going backward; otherwise from a caret at the start of the
-    /// first line of text in view, or the end of the last going backward.
-    /// A selection inside an image's Live Text shows the page a range in
-    /// the image's figure with no rects: it stays as it is while the figure
-    /// is in view, and WebKit goes on from it. The script keeps the caret
-    /// the find starts from in its world, or none where it leaves WebKit's
-    /// selection or finds no text in view.
-    private static let startInView = """
-        const selection = getSelection(), width = innerWidth, height = innerHeight;
-        const shown = (rect) => rect.bottom > 0 && rect.top < height && rect.right > 0 && rect.left < width;
-        // Where the find starts, for selectionRect to tell whether it wrapped.
-        globalThis.portalFindStart = null;
-        const start = () => { globalThis.portalFindStart = selection.getRangeAt(0).cloneRange(); };
-        if (selection.rangeCount) {
-          const range = selection.getRangeAt(0);
-          if (range.getClientRects().length) {
-            if (shown(range.getBoundingClientRect())) {
-              backward ? selection.collapseToStart() : selection.collapseToEnd();
-              return start();
-            }
-          } else if (!range.collapsed) {
-            const node = range.commonAncestorContainer;
-            const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-            if (element && element !== document.body && element !== document.documentElement
-                && shown(element.getBoundingClientRect()))
-              return;
-          }
-        }
-        for (let y = backward ? height - 2 : 2; y > 0 && y < height; y += backward ? -8 : 8) {
-          const caret = document.caretRangeFromPoint(width / 2, y);
-          if (!caret || caret.startContainer.nodeType !== Node.TEXT_NODE) continue;
-          const rect = caret.getBoundingClientRect();
-          if (!rect.height || rect.bottom <= 0 || rect.top >= height) continue;
-          selection.removeAllRanges();
-          selection.addRange(caret);
-          selection.modify("move", backward ? "forward" : "backward", "lineboundary");
-          return start();
-        }
-        """
+    private static let startInView = String(copying: portal_web_find_script())
 
     /// The selection's rect in the document, in CSS pixels from its top
     /// left, or null when the main frame has none with rects: a selection
@@ -556,59 +517,95 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
     /// tell (`report`). Without WebKit's calls for it, the public find,
     /// which says only whether it matched. A page that runs no scripts, as
     /// a PDF, finds from its selection.
-    func find(_ text: String, backward: Bool, caseSensitive: Bool, token: UInt64) {
-        // WKWebViewPrivate.h, with _WKFindOptions.h's values.
-        let findString = NSSelectorFromString("_findString:options:maxCount:")
-        guard responds(to: findString), responds(to: Self.findMatches) else {
-            let configuration = WKFindConfiguration()
-            configuration.backwards = backward
-            configuration.caseSensitive = caseSensitive
-            configuration.wraps = true
-            return find(text, configuration: configuration) { [target = target] result in
-                Core.found(target, token: token, index: 0, count: result.matchFound ? -1 : 0)
-            }
-        }
-        let caseInsensitive: UInt = 1 << 0, backwards: UInt = 1 << 3, wrapAround: UInt = 1 << 4
-        let showFindIndicator: UInt = 1 << 6, showHighlight: UInt = 1 << 7
-        var options = wrapAround | showFindIndicator | showHighlight
-        if !caseSensitive { options |= caseInsensitive }
-        if backward { options |= backwards }
+    func find(_ text: String, request: portal_find) {
         let finding = finding
-        queue { [weak self] done in
+        if let last = waiting.last, portal_find_replaces(request, last.request) {
+            waiting.removeLast()
+        }
+        waiting.append((request, { [weak self] done in
             guard let self, self.finding == finding else { return done() }
-            callAsyncJavaScript(Self.startInView, arguments: ["backward": backward], in: nil,
+            if request.recount {
+                // RET must never search again. Even when the page runs no
+                // scripts (PDF), moving again would skip the current match.
+                if supportsMatchList {
+                    report(text, request: request, finding: finding, done: done)
+                } else {
+                    Core.found(target, token: request.token, index: 0, count: publicFindMatched ? -1 : 0)
+                    done()
+                }
+                return
+            }
+            let args: [String: Any] = ["origin": String(request.origin), "attempt": String(request.token),
+                                       "backward": request.backward, "restore": false]
+            callAsyncJavaScript(Self.startInView, arguments: args, in: nil,
                                 in: Self.findWorld) { [weak self] _ in
                 guard let self, self.finding == finding else { return done() }
-                typealias FindString = @convention(c) (AnyObject, Selector, NSString, UInt, UInt) -> Void
-                unsafeBitCast(self.method(for: findString), to: FindString.self)(
-                    self, findString, text as NSString, options, UInt(PORTAL_WEB_FIND_MAX))
-                self.report(text, backward: backward, caseSensitive: caseSensitive, token: token, done: done)
+                search(text, request: request, finding: finding, done: done)
             }
-        }
-    }
-
-    /// The finds waiting their turn, oldest first, and the one running, by
-    /// its number, or 0. A find runs whole, from its start to its report,
-    /// before the next one starts: the list of one asked for while another's
-    /// find is on its way would take that find's answer.
-    private var waiting: [(@escaping () -> Void) -> Void] = []
-    private var running: UInt64 = 0
-    private var runs: UInt64 = 0
-
-    /// Run FIND in its turn; it calls the function it is given when done.
-    private func queue(_ find: @escaping (@escaping () -> Void) -> Void) {
-        waiting.append(find)
+        }))
         runNext()
     }
 
+    private static let findString = NSSelectorFromString("_findString:options:maxCount:")
+    private var supportsMatchList: Bool { responds(to: Self.findString) && responds(to: Self.findMatches) }
+    private var publicFindMatched = false
+
+    private func search(_ text: String, request: portal_find, finding: UInt64,
+                        done: @escaping () -> Void) {
+        let findString = Self.findString
+        guard supportsMatchList else {
+            let configuration = WKFindConfiguration()
+            configuration.backwards = request.backward
+            configuration.caseSensitive = request.case_sensitive
+            configuration.wraps = true
+            return find(text, configuration: configuration) { [weak self] result in
+                guard let self, self.finding == finding else { return done() }
+                publicFindMatched = result.matchFound
+                if result.matchFound {
+                    Core.found(target, token: request.token, index: 0, count: -1)
+                    done()
+                } else {
+                    failedFind(request, done: done)
+                }
+            }
+        }
+        // WKWebViewPrivate.h, with _WKFindOptions.h's values.
+        let caseInsensitive: UInt = 1 << 0, backwards: UInt = 1 << 3, wrapAround: UInt = 1 << 4
+        let showFindIndicator: UInt = 1 << 6, showHighlight: UInt = 1 << 7
+        var options = wrapAround | showFindIndicator | showHighlight
+        if !request.case_sensitive { options |= caseInsensitive }
+        if request.backward { options |= backwards }
+        typealias FindString = @convention(c) (AnyObject, Selector, NSString, UInt, UInt) -> Void
+        unsafeBitCast(method(for: findString), to: FindString.self)(
+            self, findString, text as NSString, options, UInt(request.limit))
+        report(text, request: request, finding: finding, done: done)
+    }
+
+    private func failedFind(_ request: portal_find, done: @escaping () -> Void) {
+        restoreSelection(request) { [weak self] in
+            if let self { Core.found(target, token: request.token, index: 0, count: 0) }
+            done()
+        }
+    }
+
+    private func restoreSelection(_ request: portal_find, done: @escaping () -> Void = {}) {
+        let args: [String: Any] = ["restore": true, "attempt": String(request.token)]
+        callAsyncJavaScript(Self.startInView, arguments: args, in: nil, in: Self.findWorld) { _ in done() }
+    }
+
+    // Run one find through its match list before starting the next:
+    // otherwise WebKit can deliver the earlier answer to the later list.
+    private var waiting: [(request: portal_find, run: (@escaping () -> Void) -> Void)] = []
+    private var running: portal_find?
+
     private func runNext() {
-        guard running == 0, !waiting.isEmpty else { return }
-        runs += 1
-        let run = runs
-        running = run
-        waiting.removeFirst()({ [weak self] in
-            guard let self, self.running == run else { return }
-            self.running = 0
+        guard running == nil, !waiting.isEmpty else { return }
+        let next = waiting.removeFirst()
+        running = next.request
+        let token = next.request.token
+        next.run({ [weak self] in
+            guard let self, self.running?.token == token else { return }
+            self.running = nil
             self.runNext()
         })
     }
@@ -633,11 +630,11 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
     /// list takes that answer, the selected match alone. Asking for the list
     /// ends WebKit's reports to a find delegate for the view's life, so
     /// finding never relies on those.
-    private func report(_ text: String, backward: Bool, caseSensitive: Bool, token: UInt64,
+    private func report(_ text: String, request: portal_find, finding: UInt64,
                         done: @escaping () -> Void) {
-        callAsyncJavaScript(Self.selectionRect, arguments: ["backward": backward], in: nil,
+        callAsyncJavaScript(Self.selectionRect, arguments: ["backward": request.backward], in: nil,
                             in: Self.findWorld) { [weak self] result in
-            guard let self else { return done() }
+            guard let self, self.finding == finding else { return done() }
             var selected: NSRect?, wrapped: Bool?
             if case .success(let value) = result, let found = value as? [Double], found.count == 5 {
                 let zoom = pageZoom
@@ -645,12 +642,14 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
                                   height: found[3] * zoom)
                 wrapped = found[4] < 0 ? nil : found[4] > 0
             }
-            matches(text, caseSensitive: caseSensitive) { [weak self] rects in
+            matches(text, request: request) { [weak self] rects in
+                guard let self, self.finding == finding else { return done() }
+                if rects.isEmpty && !request.recount { return failedFind(request, done: done) }
                 defer { done() }
-                guard let self else { return }
+                let token = request.token
                 // WebKit lists no more than the most the core counts, so a
                 // full list may be longer.
-                let max = Int(PORTAL_WEB_FIND_MAX)
+                let max = Int(request.limit)
                 if rects.count >= max {
                     return Core.found(target, token: token, index: 0, count: Int64(max) + 1)
                 }
@@ -670,7 +669,7 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
     /// The rects of the page's matches of TEXT, each the union of its line
     /// rects, in view points from the document's top left, in WebKit's
     /// order.
-    private func matches(_ text: String, caseSensitive: Bool, _ done: @escaping @MainActor ([NSRect]) -> Void) {
+    private func matches(_ text: String, request: portal_find, _ done: @escaping @MainActor ([NSRect]) -> Void) {
         var answered = false
         typealias Collector = @convention(block) (NSArray, Bool) -> Void
         let collector: Collector = { matches, _ in
@@ -687,7 +686,7 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
         // findOptions: 4 ignores case.
         typealias FindMatches = @convention(c) (AnyObject, Selector, NSString, AnyObject?, UInt, UInt, AnyObject) -> Void
         unsafeBitCast(method(for: Self.findMatches), to: FindMatches.self)(
-            self, Self.findMatches, text as NSString, nil, caseSensitive ? 0 : 4, UInt(PORTAL_WEB_FIND_MAX),
+            self, Self.findMatches, text as NSString, nil, request.case_sensitive ? 0 : 4, UInt(request.limit),
             collector as AnyObject)
     }
 
@@ -695,8 +694,12 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
     /// indicator goes, and the selection stays for the next find.
     func findDone() {
         finding += 1
+        waiting.removeAll()
         let hide = NSSelectorFromString("_hideFindUI")
         if responds(to: hide) { perform(hide) }
+        // The start script may already have replaced the selection with
+        // a caret. Queue its undo after WebKit's work and before any new start.
+        if let running, !running.recount { restoreSelection(running) }
     }
 
     /// The questions the page waits on, in the order it asked: JavaScript's
@@ -1450,8 +1453,8 @@ final class WebSession: PortalView {
 
     func setOpacity(_ opacity: Double) { page.setOpacity(opacity) }
 
-    func find(_ text: String, backward: Bool, caseSensitive: Bool, token: UInt64) {
-        page.find(text, backward: backward, caseSensitive: caseSensitive, token: token)
+    func find(_ text: String, request: portal_find) {
+        page.find(text, request: request)
     }
 
     func findDone() { page.findDone() }

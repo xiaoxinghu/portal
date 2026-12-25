@@ -106,7 +106,7 @@ static struct {
     portal_appearance appearance;
     bool dark;
     /* The core's links script, as a hosted page starts it. */
-    char *links;
+    char *links, *find_script;
 } webkit;
 
 /* Calls between threads. */
@@ -2039,35 +2039,10 @@ static void web_closed(WebKitWebView *web, gpointer data)
    counts.  It does not say which of them is selected, so the index is
    unknown.  A find runs whole before the next starts. */
 
-/* Where a find starts, as isearch's point is always on screen: from a
-   selection in view, collapsed to its end going forward or its start going
-   backward; otherwise from a caret at the start of the first line of text
-   in view, or the end of the last going backward. */
-static const char find_start_script[] =
-    "const selection = getSelection(), width = innerWidth, height = innerHeight;\n"
-    "const shown = (rect) => rect.bottom > 0 && rect.top < height && rect.right > 0 && rect.left < width;\n"
-    "if (selection.rangeCount) {\n"
-    "  const range = selection.getRangeAt(0);\n"
-    "  if (range.getClientRects().length && shown(range.getBoundingClientRect())) {\n"
-    "    backward ? selection.collapseToStart() : selection.collapseToEnd();\n"
-    "    return;\n"
-    "  }\n"
-    "}\n"
-    "for (let y = backward ? height - 2 : 2; y > 0 && y < height; y += backward ? -8 : 8) {\n"
-    "  const caret = document.caretRangeFromPoint(width / 2, y);\n"
-    "  if (!caret || caret.startContainer.nodeType !== Node.TEXT_NODE) continue;\n"
-    "  const rect = caret.getBoundingClientRect();\n"
-    "  if (!rect.height || rect.bottom <= 0 || rect.top >= height) continue;\n"
-    "  selection.removeAllRanges();\n"
-    "  selection.addRange(caret);\n"
-    "  selection.modify('move', backward ? 'forward' : 'backward', 'lineboundary');\n"
-    "  return;\n"
-    "}\n";
-
 struct find {
-    uint64_t serial, token, finding;
+    uint64_t serial, finding;
+    portal_find request;
     char *text;
-    bool backward, case_sensitive;
     bool searching; /* WebKit has its search: its report is this find's. */
 };
 
@@ -2090,18 +2065,13 @@ static gboolean found_on_main(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-/* The running find of PAGE found COUNT matches: reported, unless its
-   finding is over. */
-static void find_report(struct page *page, int64_t count)
+static void find_complete(struct page *page, struct find *find, int64_t count)
 {
-    struct find *find = page->finding_now;
-    if (!find || !find->searching)
-        return;
     page->finding_now = NULL;
     if (find->finding == page->finding) {
         int64_t *found = g_new(int64_t, 3);
         found[0] = (int64_t) find->serial;
-        found[1] = (int64_t) find->token;
+        found[1] = (int64_t) find->request.token;
         found[2] = count;
         on_main(found_on_main, found, g_free);
     }
@@ -2109,12 +2079,64 @@ static void find_report(struct page *page, int64_t count)
     find_next(page);
 }
 
+static struct page *find_script_done(GObject *web, GAsyncResult *result, struct find *find)
+{
+    JSCValue *value =
+        webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(web), result, NULL);
+    if (value)
+        g_object_unref(value);
+    struct page *page = page_on_webkit(find->serial);
+    if (!page || page->finding_now != find) {
+        find_free(find);
+        return NULL;
+    }
+    return page;
+}
+
+static void find_restored(GObject *web, GAsyncResult *result, gpointer data)
+{
+    struct page *page = find_script_done(web, result, data);
+    if (page)
+        find_complete(page, data, 0);
+}
+
+/* An interrupted start can still move the selection. Order its undo
+   after the script and search, before any subsequent find. */
+static void find_script(struct page *page, struct find *find, bool restore,
+                        GAsyncReadyCallback callback)
+{
+    GVariantDict args;
+    char origin[24], attempt[24];
+    g_snprintf(origin, sizeof origin, "%" PRIu64, find->request.origin);
+    g_snprintf(attempt, sizeof attempt, "%" PRIu64, find->request.token);
+    g_variant_dict_init(&args, NULL);
+    g_variant_dict_insert(&args, "origin", "s", origin);
+    g_variant_dict_insert(&args, "attempt", "s", attempt);
+    g_variant_dict_insert(&args, "backward", "b", find->request.backward);
+    g_variant_dict_insert(&args, "restore", "b", restore);
+    webkit_web_view_call_async_javascript_function(page->web, webkit.find_script, -1,
+                                                   g_variant_dict_end(&args), "portal-find",
+                                                   NULL, NULL, callback, callback ? find : NULL);
+}
+
+static void find_report(struct page *page, int64_t count)
+{
+    struct find *find = page->finding_now;
+    if (!find || !find->searching)
+        return;
+    if (find->finding == page->finding && !count && !find->request.recount && page->web) {
+        find->searching = false;
+        find_script(page, find, true, find_restored);
+        return;
+    }
+    find_complete(page, find, count);
+}
+
 static void web_found(WebKitFindController *controller, guint count, gpointer data)
 {
     (void) controller;
     /* More than the most asked for comes as the largest count there is. */
-    find_report(data, count == G_MAXUINT || count > PORTAL_WEB_FIND_MAX
-                          ? PORTAL_WEB_FIND_MAX + 1 : (int64_t) count);
+    find_report(data, (int64_t) count);
 }
 
 static void web_not_found(WebKitFindController *controller, gpointer data)
@@ -2126,15 +2148,9 @@ static void web_not_found(WebKitFindController *controller, gpointer data)
 static void find_started(GObject *web, GAsyncResult *result, gpointer data)
 {
     struct find *find = data;
-    JSCValue *value =
-        webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(web), result, NULL);
-    if (value)
-        g_object_unref(value);
-    struct page *page = page_on_webkit(find->serial);
-    if (!page || page->finding_now != find) {
-        find_free(find); /* Its page has gone. */
+    struct page *page = find_script_done(web, result, find);
+    if (!page)
         return;
-    }
     if (find->finding != page->finding || !page->web) {
         page->finding_now = NULL;
         find_free(find);
@@ -2142,13 +2158,13 @@ static void find_started(GObject *web, GAsyncResult *result, gpointer data)
         return;
     }
     guint32 options = WEBKIT_FIND_OPTIONS_WRAP_AROUND;
-    if (!find->case_sensitive)
+    if (!find->request.case_sensitive)
         options |= WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE;
-    if (find->backward)
+    if (find->request.backward)
         options |= WEBKIT_FIND_OPTIONS_BACKWARDS;
     find->searching = true;
     webkit_find_controller_search(webkit_web_view_get_find_controller(page->web), find->text,
-                                  options, PORTAL_WEB_FIND_MAX);
+                                  options, find->request.limit);
 }
 
 /* Start the next find waiting, unless one runs. */
@@ -2161,13 +2177,13 @@ static void find_next(struct page *page)
             continue;
         }
         page->finding_now = find;
-        GVariantDict arguments;
-        g_variant_dict_init(&arguments, NULL);
-        g_variant_dict_insert(&arguments, "backward", "b", find->backward);
-        webkit_web_view_call_async_javascript_function(page->web, find_start_script, -1,
-                                                       g_variant_dict_end(&arguments),
-                                                       "portal-find", NULL, NULL, find_started,
-                                                       find);
+        if (find->request.recount) {
+            find->searching = true;
+            webkit_find_controller_count_matches(webkit_web_view_get_find_controller(page->web),
+                find->text, find->request.case_sensitive ? 0 : WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE,
+                find->request.limit);
+        } else
+            find_script(page, find, false, find_started);
     }
 }
 
@@ -2901,6 +2917,7 @@ static void page_made(struct page *page)
     g_signal_connect(page->web, "context-menu", G_CALLBACK(web_context_menu), page);
     g_signal_connect(page->web, "run-file-chooser", G_CALLBACK(web_file_chooser), page);
     WebKitFindController *finder = webkit_web_view_get_find_controller(page->web);
+    g_signal_connect(finder, "counted-matches", G_CALLBACK(web_found), page);
     g_signal_connect(finder, "found-text", G_CALLBACK(web_found), page);
     g_signal_connect(finder, "failed-to-find-text", G_CALLBACK(web_not_found), page);
     if (page->zoom != 1)
@@ -3578,6 +3595,7 @@ static bool web_create(struct portal_view *view, const portal_option *options, s
     if (!following) {
         following = true;
         host->desktop_listen(desktop_changed);
+        webkit.find_script = g_strdup(host->find_script().data);
         portal_string links = host->links_script();
         webkit.links = g_strdup_printf(
             "(%.*s)((value) => window.webkit.messageHandlers.portalFollow.postMessage(value))",
@@ -3787,19 +3805,21 @@ static gboolean find_on_webkit(gpointer data)
     struct finding *finding = data;
     struct page *page = finding->page;
     finding->find->finding = page->finding;
+    struct find *last = g_queue_peek_tail(&page->finds);
+    if (last && portal_find_replaces(finding->find->request, last->request))
+        find_free(g_queue_pop_tail(&page->finds));
     g_queue_push_tail(&page->finds, finding->find);
     find_next(page);
     return G_SOURCE_REMOVE;
 }
 
-static bool web_find(struct portal_view *view, portal_string text, bool backward,
-                     bool case_sensitive, uint64_t token, portal_text *error)
+static bool web_find(struct portal_view *view, portal_string text, portal_find request,
+                     portal_text *error)
 {
     (void) error;
     struct find *find = g_new0(struct find, 1);
-    *find = (struct find) {.serial = view->serial, .token = token,
-                           .text = g_strndup(text.data, text.length), .backward = backward,
-                           .case_sensitive = case_sensitive};
+    *find = (struct find) {.serial = view->serial, .request = request,
+                           .text = g_strndup(text.data, text.length)};
     struct finding *finding = g_new(struct finding, 1);
     *finding = (struct finding) {view->content, find};
     on_webkit(find_on_webkit, finding, g_free);
@@ -3812,8 +3832,11 @@ static gboolean find_done_on_webkit(gpointer data)
 {
     struct page *page = data;
     finding_anew(page, false);
-    if (page->web)
+    if (page->web) {
         webkit_find_controller_search_finish(webkit_web_view_get_find_controller(page->web));
+        if (page->finding_now && !page->finding_now->request.recount)
+            find_script(page, page->finding_now, true, NULL);
+    }
     return G_SOURCE_REMOVE;
 }
 

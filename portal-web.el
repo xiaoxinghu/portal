@@ -36,7 +36,7 @@
 (declare-function portal--inspect "portal-view" (target))
 (declare-function portal--close "portal-view" (target))
 (declare-function portal--web-download-directory "portal-web" (directory))
-(declare-function portal--web-find "portal-web" (target text backward case-sensitive))
+(declare-function portal--web-find "portal-web" (target text backward case-sensitive &optional action))
 (declare-function portal--web-find-done "portal-web" (target))
 (declare-function portal--web-zoom "portal-web" (host percent))
 (declare-function portal--web-print "portal-web" (target &optional file))
@@ -472,11 +472,10 @@ STEP is \"back\" or \"forward\"; with no page to go to, nothing changes."
 ;; that is not a find command ends the find session.
 
 (defvar portal-web-find-history nil "Texts found in web views, newest first.")
-(defvar-local portal-web--finding nil "The text this buffer's view looked for last.")
+(defvar-local portal-web--finding nil "Latest find as (TOKEN . TEXT).")
 (defvar portal-web--find-window nil
   "The pane whose web view `portal-web-find' reads text for, while it reads.")
-(defvar portal-web--found nil
-  "The text `portal-web-find''s minibuffer last found, while it reads.")
+(defvar portal-web--find-backward nil "Initial direction of the minibuffer search.")
 
 (defvar portal-web-find-minibuffer-map
   (let ((map (make-sparse-keymap)))
@@ -495,13 +494,13 @@ letter and `search-upper-case' is on."
   (not (and case-fold-search
             (or (not search-upper-case) (isearch-no-upper-case-p text nil)))))
 
-(defun portal-web--search (text backward)
-  "Find TEXT in this buffer's web view, BACKWARD or forward."
-  (let ((target (portal-web--selected)))
-    (portal--web-find target text backward (portal-web--case-sensitive text))
-    (portal-web--find-start (window-buffer) target))
-  (with-current-buffer (window-buffer)
-    (setq portal-web--finding text)))
+(defun portal-web--search (text backward &optional action)
+  "Find TEXT in the web view, BACKWARD or forward.
+ACTION is type, move or accept in a minibuffer search, nil outside one."
+  (let* ((target (portal-web--selected))
+         (token (portal--web-find target text backward (portal-web--case-sensitive text) action)))
+    (portal-web--find-start (current-buffer) target)
+    (setq portal-web--finding (cons token text))))
 
 ;; The find session: while it lasts, the page lights every match.  It
 ;; ends as isearch's does, on the first command in its buffer that is not
@@ -534,6 +533,8 @@ applications never changes a page.")
 (defun portal-web--find-end ()
   "End the find session, if one lasts: the page's matches go dark."
   (when-let* ((session portal-web--find-session))
+    (when (buffer-live-p (car session))
+      (with-current-buffer (car session) (setq portal-web--finding nil)))
     (setq portal-web--find-session nil)
     (remove-hook 'pre-command-hook #'portal-web--find-command)
     ;; A view that has closed has no lights left.
@@ -554,9 +555,26 @@ applications never changes a page.")
   (portal-web--find-ends this-command))
 (add-hook 'portal-input--command-functions #'portal-web--find-ends)
 
+(defun portal-web--typed (&rest _)
+  "Find the minibuffer contents immediately, keeping the page's starting point."
+  (when (window-live-p portal-web--find-window)
+    (let ((text (minibuffer-contents-no-properties)))
+      (if (string-empty-p text)
+          (portal-web--find-end)
+        (with-current-buffer (window-buffer portal-web--find-window)
+          (portal-web--search text portal-web--find-backward 'type))))))
+
+(defun portal-web--find-setup ()
+  "Watch edits until this minibuffer exits, before Emacs clears it."
+  (add-hook 'after-change-functions #'portal-web--typed nil t)
+  (add-hook 'minibuffer-exit-hook
+            (lambda () (remove-hook 'after-change-functions #'portal-web--typed t)) nil t))
+
 (defun portal-web-find (&optional backward)
   "Find text in this buffer's page, reading it in the minibuffer.
-RET finds the text from what is on screen, as isearch starts from point:
+Each edit finds the text from the same start.  RET keeps the match and
+counts in full.  A failing search leaves the last match selected.
+Start from what is on screen, as isearch starts from point:
 after the page's selection while it is in view, else from the top of the
 view, or with BACKWARD before the selection, else up from the bottom of
 the view, wrapping around.  The page selects the match and lights every
@@ -574,18 +592,18 @@ once the text is found."
   (portal-web--selected)
   (let* ((last (car portal-web-find-history))
          (portal-web--find-window (selected-window))
-         (portal-web--found nil)
+         (portal-web--find-backward backward)
          (text (condition-case nil
-                   (read-from-minibuffer (format-prompt (if backward "Find backward" "Find") last)
-                                         nil portal-web-find-minibuffer-map nil
-                                         'portal-web-find-history last)
+                   (minibuffer-with-setup-hook #'portal-web--find-setup
+                     (read-from-minibuffer (format-prompt (if backward "Find backward" "Find") last)
+                                           nil portal-web-find-minibuffer-map nil
+                                           'portal-web-find-history last))
                  ;; C-g or Escape ends the find session, as in isearch.
                  (quit (portal-web--find-end)
                        (signal 'quit nil)))))
     (when (string-empty-p text)
       (setq text (or last (user-error "Nothing to find"))))
-    (unless (equal text portal-web--found)
-      (portal-web--search text backward))))
+    (portal-web--search text backward 'accept)))
 
 (defun portal-web-find-backward ()
   "Find text before the selection in this buffer's page, as `portal-web-find' does."
@@ -599,14 +617,14 @@ minibuffer, find the text being read, or the last text if it is empty.
 With no text found yet, read one as `portal-web-find' does."
   (interactive)
   (if (and portal-web--find-window (minibufferp))
-      (let ((text (minibuffer-contents)))
+      (let ((text (minibuffer-contents-no-properties)))
         (when (string-empty-p text)
-          (insert (setq text (or (car portal-web-find-history) (user-error "Nothing to find")))))
-        (with-selected-window portal-web--find-window
-          (portal-web--search text backward))
-        ;; Found now, so it is the last text even if the reading is cancelled.
-        (add-to-history 'portal-web-find-history text)
-        (setq portal-web--found text))
+          ;; Recalling history is one move, not an edit followed by a move.
+          (let ((inhibit-modification-hooks t))
+            (insert (setq text (or (car portal-web-find-history) (user-error "Nothing to find"))))))
+        (with-current-buffer (window-buffer portal-web--find-window)
+          (portal-web--search text backward 'move))
+        (add-to-history 'portal-web-find-history text))
     (if-let* ((text (car portal-web-find-history)))
         (portal-web--search text backward)
       (portal-web-find backward))))
@@ -617,27 +635,17 @@ This is `portal-web-find-next' going backward."
   (interactive)
   (portal-web-find-next t))
 
-;; The view's latest find ended: FOUND is "1" or "0", and the match is at
-;; INDEX, from 1 or 0 when unknown, of COUNT, -1 when uncounted, or
-;; `portal-web-find-max' + 1 when over the most the page counts, on the
-;; page of generation PAGE; WRAPPED is "1" when finding went around the
-;; page's end to reach it, "0" when not, and "-1" when the page cannot
-;; tell.  The page says, since a find starts from what is on screen, not
-;; from the match before.
-(defconst portal-web-find-max 1000 "The most matches a page counts.")
+(defconst portal-web-find-max 1000 "The most matches a page counts on an explicit find.")
 
 (defun portal-web--find-message (text found index count wrapped)
-  "What the echo area says of a find of TEXT, as its found record has it.
-FOUND, INDEX, COUNT and WRAPPED are the record's."
+  "Describe a match of TEXT from the FOUND, INDEX, COUNT and WRAPPED fields.
+COUNT is a decimal string, possibly capped with a trailing +, or -1."
   (cond
    ((not found) (format "No match for %S" text))
-   ((< count 0) text)
+   ((equal count "-1") text)
    (t (concat (and (> index 0) wrapped "Wrapped ")
               (and (> index 0) (format "%d/" index))
-              (if (> count portal-web-find-max)
-                  (format "%d+" portal-web-find-max)
-                (number-to-string count))
-              " " text))))
+              count " " text))))
 
 (defun portal-web--say (text)
   "Show TEXT in the echo area, or beside `portal-web-find''s minibuffer."
@@ -647,13 +655,19 @@ FOUND, INDEX, COUNT and WRAPPED are the record's."
       (message "%s" text))))
 
 (setf (alist-get "found" portal-view-record-handlers nil nil #'equal)
-      (lambda (_target found index count _page wrapped)
-        ;; From the command loop, not the process filter, where
-        ;; `minibuffer-message' does not belong.
-        (run-at-time 0 nil #'portal-web--say
-                     (portal-web--find-message portal-web--finding (equal found "1")
-                                               (string-to-number index) (string-to-number count)
-                                               (equal wrapped "1")))))
+      (lambda (_target found index count _page wrapped token)
+        ;; A newer edit can overtake even a report already in the pipe.
+        ;; Check again when the timer runs, outside the process filter.
+        (let ((buffer (current-buffer)))
+          (run-at-time
+           0 nil
+           (lambda ()
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer
+                 (when (eql (car portal-web--finding) (string-to-number token))
+                   (portal-web--say
+                    (portal-web--find-message (cdr portal-web--finding) (equal found "1")
+                                              (string-to-number index) count (equal wrapped "1")))))))))))
 
 ;; Zoom, remembered per site.
 
