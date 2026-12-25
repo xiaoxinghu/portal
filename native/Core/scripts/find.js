@@ -29,10 +29,13 @@ globalThis.portalFindLast = current.rangeCount && !current.isCollapsed
 // scrolled the original line out of view.
 if (globalThis.portalFindOrigin === origin) {
   if (globalThis.portalFindStart) select(globalThis.portalFindStart);
+  else current.removeAllRanges();
   return;
 }
 globalThis.portalFindOrigin = origin;
-globalThis.portalFindStart = null;
+// If the viewport scan finds no caret, WebKit starts from the original
+// selection. An empty selection is also a start we must reproduce.
+globalThis.portalFindStart = current.rangeCount ? current.getRangeAt(0).cloneRange() : null;
 const selection = current;
 const width = innerWidth, height = innerHeight;
 const shown = (rect) => rect.bottom > 0 && rect.top < height && rect.right > 0 && rect.left < width;

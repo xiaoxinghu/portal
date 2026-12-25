@@ -540,6 +540,21 @@ return true;" constraints)))
           (portal-test--wait-for-selection "app@18")
           (portal-test--wait-for-echo "Wrapped 2/2 app"))))))
 
+(ert-deftest portal-web-find-refines-without-a-viewport-caret ()
+  :tags '(:gui)
+  (portal-test--with-web
+    (portal-test--with-page-scripts
+      ;; The viewport scan hits only the empty overlay down the middle.
+      (portal-open-url (concat "data:text/html,<title>Overlay</title><p>ape apple apple</p>"
+                               "<div style='position:fixed;inset:0 35vw'></div>"))
+      (portal-test--wait-for-page "Overlay")
+      (portal-web--search "a" nil 'type)
+      (portal-test--wait-for-selection "a@0")
+      (portal-web--search "app" nil 'type)
+      (portal-test--wait-for-selection "app@4")
+      (portal-web--search "a" nil 'type)
+      (portal-test--wait-for-selection "a@0"))))
+
 (ert-deftest portal-web-finds-text-from-the-minibuffer-and-emacs-keeps-the-keyboard ()
   :tags '(:gui)
   (portal-test--with-web
