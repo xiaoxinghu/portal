@@ -116,7 +116,7 @@ struct portal_web_state {
     portal_text address;         /* The URL Emacs loaded last, or no data. */
     portal_text page;            /* The URL committed last, or no data. */
     uint64_t generation;         /* 1 + pages committed: the token of posts now. */
-    uint64_t finds;              /* The token of the latest find, or 0. */
+    portal_find query;           /* Latest find. Its origin is zero outside a reading. */
     uint64_t finding;            /* The generation that find went to. */
     int64_t zoom;                /* The level its pages show at now, in percent. */
     struct message *first, *last; /* Waiting messages, oldest first. */
@@ -131,6 +131,9 @@ struct portal_web_state {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
 #endif
+static const char find_script[] = {
+#embed "scripts/find.js"
+    , 0};
 static const char links_script[] = {
 #embed "scripts/links.js"
     , 0};
@@ -838,32 +841,47 @@ bool portal_web_views_zoom(portal_string host, int64_t percent, portal_text *err
     return remember(host, percent, error) && portal_views_each_web(rezoom, &context);
 }
 
-bool portal_web_views_find(portal_string target, portal_string text, bool backward,
-                           bool case_sensitive, portal_text *error)
+uint64_t portal_web_views_find(portal_string target, portal_string text, bool backward,
+                               bool case_sensitive, enum find_action action, portal_text *error)
 {
     struct portal_web_state *web;
     portal_view *native = portal_views_find_web(target, &web, error);
     if (!native)
-        return false;
+        return 0;
     if (!text.length)
         return fail_with(error, "Nothing to find");
-    /* The latest find from now, so that its result counts even if the
-       platform reports it at once. */
-    uint64_t token = ++web->finds, previous = web->finding;
+
+    /* Give each new start its own token. Even if the platform skips the
+       first edit, the next one places that start. RET repeats the current
+       search at the full limit without advancing. */
+    portal_find last = web->query;
+    bool reuse = last.origin && (action == FIND_TYPE || action == FIND_ACCEPT);
+    uint64_t token = last.token + 1, previous = web->finding;
+    web->query = (portal_find) {
+        .token = token, .origin = reuse ? last.origin : token,
+        .backward = reuse ? last.backward : backward, .case_sensitive = case_sensitive,
+        .typing = action == FIND_TYPE, .limit = action == FIND_TYPE ? 100 : PORTAL_WEB_FIND_MAX,
+    };
     web->finding = web->generation;
-    if (!portal_web_find(native, text, backward, case_sensitive, token, error)) {
-        web->finds--;
+    if (!portal_web_find(native, text, web->query, error)) {
+        web->query = last;
         web->finding = previous;
-        return false;
+        return 0;
     }
-    return true;
+    if (action == FIND_ONCE || action == FIND_ACCEPT)
+        web->query.origin = 0;
+    return token;
 }
 
 bool portal_web_views_find_done(portal_string target, portal_text *error)
 {
     struct portal_web_state *web;
     portal_view *native = portal_views_find_web(target, &web, error);
-    return native && portal_web_find_done(native, error);
+    if (!native || !portal_web_find_done(native, error))
+        return false;
+    web->query.origin = 0;
+    web->finding = 0; /* No generation accepts a late answer after cancellation. */
+    return true;
 }
 
 bool portal_web_views_print(portal_string target, const portal_string *file, portal_text *error)
@@ -1056,6 +1074,7 @@ void portal_web_committed(portal_string target, portal_string url)
     free(web->page.data);
     if (!copy(url, &web->page)) /* Unknown: the next load loads. */
         web->page = (portal_text) {0};
+    web->query.origin = 0;
     web->generation++;
     if (web->window)
         portal_views_announce(target, PORTAL_WEB, "web");
@@ -1088,27 +1107,30 @@ void portal_web_found(portal_string target, uint64_t token, int64_t index, int64
                       int wrapped)
 {
     struct portal_web_state *web;
-    if (!find(target, &web) || token != web->finds || web->finding != web->generation)
+    if (!find(target, &web) || token != web->query.token || web->finding != web->generation)
         return;
     if (index < 0 || !count)
         index = 0;
     if (count < -1)
         count = -1;
     /* Past the count, which match it is is no use. */
-    if (count > PORTAL_WEB_FIND_MAX) {
-        count = PORTAL_WEB_FIND_MAX + 1;
+    bool capped = count > web->query.limit;
+    if (capped) {
+        count = web->query.limit;
         index = 0;
     }
     /* Whether a match wrapped means something only where it is known. */
     if (!index || wrapped < 0 || wrapped > 1)
         wrapped = -1;
-    char position[24], total[24], page[24];
+    char position[24], total[24], page[24], request[24];
     snprintf(position, sizeof position, "%" PRId64, index);
-    snprintf(total, sizeof total, "%" PRId64, count);
+    snprintf(total, sizeof total, "%" PRId64 "%s", count, capped ? "+" : "");
+    snprintf(request, sizeof request, "%" PRIu64, token);
     snprintf(page, sizeof page, "%" PRIu64, web->finding);
     portal_string fields[] = {literal(count ? "1" : "0"), literal(position), literal(total),
-                              literal(page), literal(wrapped < 0 ? "-1" : wrapped ? "1" : "0")};
-    portal_channel_send(literal("found"), target, fields, 5);
+                              literal(page), literal(wrapped < 0 ? "-1" : wrapped ? "1" : "0"),
+                              literal(request)};
+    portal_channel_send(literal("found"), target, fields, 6);
 }
 
 void portal_web_printed(portal_string target, portal_string file, const portal_string *error)
@@ -1202,6 +1224,11 @@ bool portal_web_views_answer(portal_string target, uint64_t question, int64_t ch
     return portal_web_answer(native, question, choice, texts, count, error);
 }
 #endif
+
+portal_string portal_web_find_script(void)
+{
+    return (portal_string) {find_script, sizeof find_script - 1};
+}
 
 portal_string portal_web_links_script(void)
 {

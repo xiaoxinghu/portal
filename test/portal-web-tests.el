@@ -624,7 +624,9 @@ Emacs reads the minibuffer from standard input, so this stands in for it."
                               (let ((inhibit-read-only t)
                                     (keymap (current-local-map)))
                                 (use-local-map map)
+                                (portal-web--find-setup)
                                 (unwind-protect (funcall ,input)
+                                  (remove-hook 'after-change-functions #'portal-web--typed t)
                                   (use-local-map keymap)
                                   (erase-buffer))))))
                   (unless (string-empty-p text) (add-to-history history text))
@@ -653,8 +655,7 @@ They go there newest first: batch Emacs has no echo area to read."
           (case-fold-search t)
           (search-upper-case t))
       (setq portal-fake-native-log nil)
-      ;; RET finds what was typed; C-s and C-r in the minibuffer move from
-      ;; match to match, and RET then stays.
+      ;; Each edit searches. Explicit moves and acceptance are distinct.
       (portal-web-test--reading (lambda ()
                                   (insert "apple")
                                   (portal-web-find-next)
@@ -663,8 +664,10 @@ They go there newest first: batch Emacs has no echo area to read."
                                   (minibuffer-contents))
         (call-interactively (key-binding (kbd "C-s"))))
       (should (equal (portal-fake-native-calls 'portal--web-find)
-                     `((,target "apple" nil nil) (,target "apple" nil nil) (,target "apple" t nil))))
-      ;; Text changed after moving is found on RET, backward from C-r.
+                     `((,target "apple" nil nil type) (,target "apple" nil nil move)
+                       (,target "apple" nil nil move) (,target "apple" t nil move)
+                       (,target "apple" nil nil accept))))
+      ;; The core keeps the direction of the last move across edits and RET.
       (setq portal-fake-native-log nil)
       (portal-web-test--reading (lambda ()
                                   (insert "pear")
@@ -673,7 +676,8 @@ They go there newest first: batch Emacs has no echo area to read."
                                   (minibuffer-contents))
         (call-interactively (key-binding (kbd "C-r"))))
       (should (equal (portal-fake-native-calls 'portal--web-find)
-                     `((,target "pear" nil nil) (,target "pears" t nil))))
+                     `((,target "pear" t nil type) (,target "pear" nil nil move)
+                       (,target "pears" t nil type) (,target "pears" t nil accept))))
       ;; Command-G and Command-Shift-G in the minibuffer move as C-s and C-r
       ;; do, whatever the user's own Command-G.
       (setq portal-fake-native-log nil)
@@ -690,7 +694,8 @@ They go there newest first: batch Emacs has no echo area to read."
               (portal-web-find))
           (use-global-map global-map)))
       (should (equal (portal-fake-native-calls 'portal--web-find)
-                     `((,target "plum" nil nil) (,target "plum" t nil))))
+                     `((,target "plum" nil nil type) (,target "plum" nil nil move)
+                       (,target "plum" t nil move) (,target "plum" nil nil accept))))
       ;; Text found while reading is the last text, even when the reading
       ;; is cancelled.
       (setq portal-fake-native-log nil)
@@ -704,7 +709,8 @@ They go there newest first: batch Emacs has no echo area to read."
                   'quit))
       (call-interactively (key-binding (kbd "s-g")))
       (should (equal (portal-fake-native-calls 'portal--web-find)
-                     `((,target "fig" nil nil) (,target "fig" nil nil))))
+                     `((,target "fig" nil nil type) (,target "fig" nil nil move)
+                       (,target "fig" nil nil nil))))
       (setq portal-web-find-history (list "pears"))
       ;; Empty input finds the last text; C-s in an empty minibuffer brings it back.
       (setq portal-fake-native-log nil)
@@ -716,8 +722,9 @@ They go there newest first: batch Emacs has no echo area to read."
       (call-interactively (key-binding (kbd "s-g")))
       (call-interactively (key-binding (kbd "s-G")))
       (should (equal (portal-fake-native-calls 'portal--web-find)
-                     `((,target "pears" nil nil) (,target "pears" nil nil)
-                       (,target "pears" nil nil) (,target "pears" t nil))))
+                     `((,target "pears" nil nil accept) (,target "pears" nil nil move)
+                       (,target "pears" nil nil accept) (,target "pears" nil nil nil)
+                       (,target "pears" t nil nil))))
       ;; Case matters for an upper-case letter, or without case folding.
       (setq portal-fake-native-log nil)
       (portal-web-test--reading (lambda () "Apple") (portal-web-find))
@@ -732,7 +739,7 @@ They go there newest first: batch Emacs has no echo area to read."
                     :type 'user-error)
       (portal-web-test--reading (lambda () "kiwi")
         (call-interactively (key-binding (kbd "s-g"))))
-      (should (equal (portal-fake-native-calls 'portal--web-find) `((,target "kiwi" nil nil)))))))
+      (should (equal (portal-fake-native-calls 'portal--web-find) `((,target "kiwi" nil nil accept)))))))
 
 (ert-deftest portal-web-find-says-which-match-of-how-many ()
   (portal-web-test--environment
@@ -741,7 +748,7 @@ They go there newest first: batch Emacs has no echo area to read."
           (portal-web-find-history nil))
       (cl-flet ((found (fields)
                   (portal-web-test--messages
-                    (portal-fake-native-send (format "found %s %s\n" target fields))
+                    (portal-fake-native-send (format "found %s %s %d\n" target fields (car portal-web--finding)))
                     ;; Shown once the process filter is done.
                     (should-not portal-web-test--messages)
                     (accept-process-output nil 0.01)
@@ -754,7 +761,9 @@ They go there newest first: batch Emacs has no echo area to read."
         (should (equal (found "1 2 12 1 -1") "2/12 sh"))
         ;; Found where the page cannot count, or over the most it counts.
         (should (equal (found "1 0 -1 1 -1") "sh"))
-        (should (equal (found "1 0 1001 1 -1") "1000+ sh"))
+        (should (equal (found "1 0 100+ 1 -1") "100+ sh"))
+        (should (equal (found "1 0 101 1 -1") "101 sh"))
+        (should (equal (found "1 0 1000+ 1 -1") "1000+ sh"))
         (should (equal (found "0 0 0 1 -1") "No match for \"sh\""))
         ;; Where the page cannot tell which match it is, only the count.
         (should (equal (found "1 0 23 1 -1") "23 sh"))
@@ -766,6 +775,24 @@ They go there newest first: batch Emacs has no echo area to read."
       (switch-to-buffer "*scratch*")
       (portal-view-sync)
       (should-error (portal-web-find-next) :type 'user-error))))
+
+(ert-deftest portal-web-find-ignores-reports-overtaken-in-the-pipe-or-before-display ()
+  (portal-web-test--environment
+    (portal-open-url "https://example.com")
+    (let ((target (portal-view-target))
+          (portal-web-find-history nil))
+      (portal-web-test--messages
+        (portal-web--search "a" nil 'type)
+        (portal-fake-native-send (format "found %s 1 1 4 1 0 1\n" target))
+        (portal-web--search "ap" nil 'type)
+        (portal-fake-native-send (format "found %s 1 1 4 1 0 1\n" target))
+        (portal-fake-native-send (format "found %s 1 1 2 1 0 2\n" target))
+        (accept-process-output nil 0.02)
+        (should (equal portal-web-test--messages '("1/2 ap")))
+        (portal-fake-native-send (format "found %s 1 1 2 1 0 2\n" target))
+        (portal-web--find-end)
+        (accept-process-output nil 0.02)
+        (should (equal portal-web-test--messages '("1/2 ap")))))))
 
 (ert-deftest portal-web-find-lights-matches-until-another-command ()
   (portal-web-test--environment

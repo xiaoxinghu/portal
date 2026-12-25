@@ -38,17 +38,19 @@ bool portal_web_views_appearance(const portal_string *appearance, portal_text *e
 bool portal_web_views_opacity(double opacity, portal_text *error);
 /* Save web views' downloads in DIRECTORY, an absolute path, from now on. */
 bool portal_web_views_download_directory(portal_string directory, portal_text *error);
-/* Find TEXT, which must not be empty, in web view TARGET's page: the next
-   match, or the previous one if BACKWARD, wrapping around, and ignoring
-   case unless CASE_SENSITIVE.  The page highlights it.  When finding ends,
-   Emacs gets the record "found TARGET FOUND INDEX COUNT PAGE WRAPPED":
-   FOUND is 1, or 0 for no match, INDEX and COUNT are portal_web_found's,
-   PAGE is the generation of the page the find went to, which each commit
-   changes, and WRAPPED is 1 or 0 when the platform knows whether finding
-   wrapped around the page to the match at INDEX, else -1, unless TARGET has started another find since, or committed another
-   page: only the latest find reports, and only about its own page. */
-bool portal_web_views_find(portal_string target, portal_string text, bool backward,
-                           bool case_sensitive, portal_text *error);
+
+enum find_action { FIND_ONCE, FIND_TYPE, FIND_MOVE, FIND_ACCEPT };
+
+/* Find nonempty TEXT, returning the token or zero on error. TYPE and
+   ACCEPT reuse the last move's start and direction within a reading.
+   MOVE and ONCE start from the selection or the visible page, backward
+   if BACKWARD. ACCEPT counts in full and ends the reading.
+   Only the latest find on the same page reports to Emacs, as
+   "found TARGET FOUND INDEX COUNT PAGE WRAPPED TOKEN". FOUND is 1 or 0,
+   INDEX and WRAPPED are portal_web_found's, COUNT ends in + when capped,
+   and PAGE is the generation of the page the find went to. */
+uint64_t portal_web_views_find(portal_string target, portal_string text, bool backward,
+                               bool case_sensitive, enum find_action action, portal_text *error);
 /* Finding in web view TARGET's page is done: the page stops showing its
    matches, and keeps its selection for the next find. */
 bool portal_web_views_find_done(portal_string target, portal_text *error);

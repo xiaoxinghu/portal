@@ -103,16 +103,20 @@ loading them, or `M-x portal-web-consult-mode`.
 
 ## Find and zoom
 
-`C-s` or Command-F (`portal-web-find`) reads text in the minibuffer and finds
-it in the page from what is on screen, as isearch starts from point: after the
-page's selection while that is in view, and otherwise from the top of the
-view; `C-r` (`portal-web-find-backward`) finds it before the selection, or up
-from the bottom of the view. So after scrolling, a find goes to the first match
-you can see. WebKit selects the match, wrapping around the page's ends. While
-the minibuffer reads, `C-s` or Command-G and `C-r` or Command-Shift-G move to
-the next and previous match without leaving it, as a browser's find bar does,
-and `RET` stays on the match shown; empty input finds the last text again.
-Text found this way is the last text even if you leave with `C-g`. Afterwards
+`C-s` or Command-F (`portal-web-find`) finds text as you type in the minibuffer.
+It starts after the page's selection if you can see it, otherwise at the top
+of the view. `C-r` (`portal-web-find-backward`) searches backward from before
+the selection or from the bottom of the view. The search wraps at either end.
+
+Each edit searches from the same place. Type more to narrow the match or use
+`DEL` to return to the shorter text's match. If nothing matches, the last
+match stays selected. While reading, `C-s` or Command-G moves to the next
+match and `C-r` or Command-Shift-G moves to the previous one. Further edits
+use that move's start and direction. `RET` keeps the match shown. Clearing
+the text leaves the selection in place and ends highlighting. With an empty
+prompt, `RET` or a move uses the last search again.
+
+Moving to a match saves the text even if you leave with `C-g`. Afterwards
 Command-G and Command-Shift-G (`portal-web-find-next` and
 `portal-web-find-previous`) move between matches, from the page too: the page
 keeps its selection while Emacs has the keyboard, so leaving the page and
@@ -130,8 +134,9 @@ same one loaded again, has no lights, and its first find starts from its view.
 Each find says in the echo area, or beside the text being read, which match it
 is of how many, as isearch's count does: `3/12 sh`, `Wrapped 1/12 sh` when it
 went past the page's last match to its first, or its first to its last going
-backward, from where the find started. WebKit counts the matches in every frame, up to 1000: past that the
-count reads `1000+`. The match's number is shown only when Portal knows it:
+backward, from where the find started. WebKit counts up to 100 matches while
+you type (`100+` at the limit). Press `RET` or move between matches to count
+up to 1000 (`1000+`). The match's number is shown only when Portal knows it:
 for a match in a frame within the page, or in an image's Live Text, it says
 the count alone, `12 sh`, and never says it wrapped. A page without a match says `No match for "sh"`.
 Where the system's WebKit cannot count, the echo area shows the text alone once

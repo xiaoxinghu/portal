@@ -502,6 +502,44 @@ return true;" constraints)))
   (let ((unread-command-events (listify-key-sequence (kbd keys))))
     (portal-web-find)))
 
+(ert-deftest portal-web-find-refines-from-the-same-start ()
+  :tags '(:gui)
+  (portal-test--with-web
+    (portal-test--with-page-scripts
+      (portal-open-url (concat "data:text/html,<title>Edits</title><p>ape apple apricot apple</p>"
+                               "<p><script>document.write('zz '.repeat(180))</script></p>"))
+      (portal-test--wait-for-page "Edits")
+      (let ((portal-web-find-history nil)
+            (portal-web-find-minibuffer-map (copy-keymap portal-web-find-minibuffer-map))
+            (checks '(("1/4 ap" "ap@0") ("1/2 app" "app@4") ("1/4 ap" "ap@0")
+                      ("2/4 ap" "ap@4") ("1/2 app" "app@4")
+                      ("No match for \"appx\"" "app@4") ("1/2 app" "app@4")))
+            (say (symbol-function 'portal-web--say))
+            message)
+        ;; Wait inside the real minibuffer, before RET can finish the search.
+        (keymap-set portal-web-find-minibuffer-map "<f8>"
+                    (lambda ()
+                      (interactive)
+                      (pcase-let ((`(,echo ,selection) (pop checks)))
+                        (portal-terminal-test--wait (lambda () (equal message echo)))
+                        (portal-test--wait-for-selection selection)
+                        (setq message nil))))
+        (cl-letf (((symbol-function 'portal-web--say)
+                   (lambda (text) (setq message text) (funcall say text))))
+          (portal-test--find "ap <f8> p <f8> DEL <f8> C-s <f8> p <f8> x <f8> DEL <f8> RET")
+          (should-not checks)
+          (portal-test--wait-for-echo "1/2 app")
+          (portal-test--wait-for-selection "app@4")
+          ;; A new reading places its own start and RET lifts the typing cap.
+          (setq checks '(("100+ zz" "zz@0")))
+          (portal-test--find "zz <f8> RET")
+          (should-not checks)
+          (portal-test--wait-for-echo "1/180 zz")
+          ;; RET can overtake the refinement, but keeps C-r's direction.
+          (portal-test--find "ap C-r p RET")
+          (portal-test--wait-for-selection "app@18")
+          (portal-test--wait-for-echo "Wrapped 2/2 app"))))))
+
 (ert-deftest portal-web-finds-text-from-the-minibuffer-and-emacs-keeps-the-keyboard ()
   :tags '(:gui)
   (portal-test--with-web
@@ -511,8 +549,8 @@ return true;" constraints)))
             (search-upper-case t))
         (portal-open-url "data:text/html,<title>Find</title><p>apple banana apple Apple</p>")
         (portal-test--wait-for-page "Find")
-        ;; C-s twice moves to the second match; RET stays on it.
-        (portal-test--find "apple C-s C-s RET")
+        ;; Typing finds the first match, C-s the second. RET stays on it.
+        (portal-test--find "apple C-s RET")
         (portal-test--wait-for-selection "apple@13")
         (portal-web-find-previous)
         (portal-test--wait-for-selection "apple@0")

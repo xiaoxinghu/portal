@@ -858,12 +858,28 @@ LISP_FUNCTION(Fweb_find)
 {
     portal_text target = {0}, text = {0}, error = {0};
     emacs_value result = NULL;
-    if (read_text(env, args[0], &target) && read_text(env, args[1], &text))
-        result = done(env,
-                      portal_web_views_find(borrow(target), borrow(text),
-                                            env->is_not_nil(env, args[2]),
-                                            env->is_not_nil(env, args[3]), &error),
-                      &error);
+    enum find_action action = FIND_ONCE;
+    if (nargs > 4 && env->is_not_nil(env, args[4])) {
+        if (env->eq(env, args[4], symbol(env, "type")))
+            action = FIND_TYPE;
+        else if (env->eq(env, args[4], symbol(env, "move")))
+            action = FIND_MOVE;
+        else if (env->eq(env, args[4], symbol(env, "accept")))
+            action = FIND_ACCEPT;
+        else {
+            signal_error(env, "Unknown find action %s", args[4]);
+            return NULL;
+        }
+    }
+    if (read_text(env, args[0], &target) && read_text(env, args[1], &text)) {
+        uint64_t token = portal_web_views_find(borrow(target), borrow(text),
+                                               env->is_not_nil(env, args[2]),
+                                               env->is_not_nil(env, args[3]), action, &error);
+        if (token)
+            result = env->make_integer(env, (intmax_t) token);
+        else
+            fail(env, &error);
+    }
     free(target.data);
     free(text.data);
     return result;
@@ -1147,8 +1163,9 @@ static const struct export {
     {"portal--web-download-directory", 1, 1,
      STRINGS_FUNCTION(web_download_directory, RESULT_T),
      "Save web views' downloads in DIRECTORY, an absolute path, from now on."},
-    {"portal--web-find", 4, 4, Fweb_find, NULL,
-     "Find TEXT in web view TARGET's page, BACKWARD or forward, CASE-SENSITIVE or not."},
+    {"portal--web-find", 4, 5, Fweb_find, NULL,
+     "Find TEXT in TARGET, BACKWARD or forward, CASE-SENSITIVE or not. Return its token.\n"
+     "Optional ACTION is type, move or accept while reading in the minibuffer."},
     {"portal--web-find-done", 1, 1, STRINGS_FUNCTION(web_find_done, RESULT_T),
      "Stop showing what finding showed in web view TARGET's page, keeping its selection."},
     {"portal--web-print", 1, 2, Fweb_print, NULL,
