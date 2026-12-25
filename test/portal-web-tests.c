@@ -1170,7 +1170,7 @@ static void test_incremental_find(void)
     CHECK(portal_web_views_find(text(web), text("app"), false, false, FIND_TYPE, &error) == 4);
     CHECK(shows(web, "\"origin\":3", "\"limit\":100", "app backward nocase", NULL));
     CHECK(portal_web_views_find(text(web), text("app"), false, false, FIND_ACCEPT, &error) == 5);
-    CHECK(shows(web, "\"origin\":3", "\"limit\":1000", NULL));
+    CHECK(shows(web, "\"origin\":3", "\"limit\":1000", "\"recount\":1", NULL));
     portal_web_found(text(web), 5, 2, 101, 0);
     CHECK(sent(web, "found %s 1 2 101 1 0 5\n"));
 
@@ -1184,6 +1184,11 @@ static void test_incremental_find(void)
     portal_web_committed(text(web), text("https://example.com/"));
     CHECK(portal_web_views_find(text(web), text("ap"), false, false, FIND_TYPE, &error));
     CHECK(shows(web, "ap forward nocase", NULL));
+    CHECK(portal_web_views_find(text(web), text("apple"), false, false, FIND_ACCEPT, &error));
+    CHECK(shows(web, "\"recount\":0", NULL));
+    CHECK(portal_web_views_find(text(web), text("ap"), true, false, FIND_MOVE, &error));
+    CHECK(portal_web_views_find(text(web), text("ap"), false, false, FIND_ACCEPT, &error));
+    CHECK(shows(web, "\"recount\":1", NULL));
     close_view(web);
 }
 

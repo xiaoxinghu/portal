@@ -267,10 +267,15 @@ Pages without a host share `""`.
 move its own origin and direction. Edits and acceptance share that origin,
 so even a request that replaces the first waiting edit can place the start.
 Each platform serializes WebKit searches and replaces a pending edit for the
-same origin. Explicit moves stay in order. The shared `native/Core/scripts/find.js`
-keeps the starting range and the previous selection in the page's isolated
-world. On failure it restores the previous main-frame selection before the
-next search starts.
+same origin. Explicit moves stay in order. Accepting unchanged text counts
+matches after the preceding search finishes without moving the selection.
+This also works where a script cannot place a caret, such as in a PDF.
+
+The shared `native/Core/scripts/find.js` keeps the starting range and previous
+selection in the page's isolated world. It follows the selected frame where
+the document is accessible. A failed or cancelled search asks the script to
+restore the selection if it has been cleared. The request token keeps a late
+restore from interfering with a newer search.
 
 Only the latest result on the same page reaches Emacs. Lisp checks the token
 again before display in case another edit overtook a report in the pipe.

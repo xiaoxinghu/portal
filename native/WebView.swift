@@ -440,8 +440,7 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
         // Finds that were waiting on the page get no answer.
         finding += 1
         waiting.removeAll()
-        running = 0
-        runNext()
+        running = nil
         Core.failed(target, token: 0, message: "The page's web process stopped.")
     }
 
@@ -520,14 +519,23 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
     /// a PDF, finds from its selection.
     func find(_ text: String, request: portal_find) {
         let finding = finding
-        // Keep moves in order. Only successive edits of the same search
-        // (including a final RET) supersede a pending keystroke.
-        if let last = waiting.last, last.request.typing, last.request.origin == request.origin {
+        if let last = waiting.last, portal_find_replaces(request, last.request) {
             waiting.removeLast()
         }
         waiting.append((request, { [weak self] done in
             guard let self, self.finding == finding else { return done() }
-            let args: [String: Any] = ["origin": String(request.origin),
+            if request.recount {
+                // RET must never search again. Even when the page runs no
+                // scripts (PDF), moving again would skip the current match.
+                if supportsMatchList {
+                    report(text, request: request, finding: finding, done: done)
+                } else {
+                    Core.found(target, token: request.token, index: 0, count: publicFindMatched ? -1 : 0)
+                    done()
+                }
+                return
+            }
+            let args: [String: Any] = ["origin": String(request.origin), "attempt": String(request.token),
                                        "backward": request.backward, "restore": false]
             callAsyncJavaScript(Self.startInView, arguments: args, in: nil,
                                 in: Self.findWorld) { [weak self] _ in
@@ -538,16 +546,21 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
         runNext()
     }
 
+    private static let findString = NSSelectorFromString("_findString:options:maxCount:")
+    private var supportsMatchList: Bool { responds(to: Self.findString) && responds(to: Self.findMatches) }
+    private var publicFindMatched = false
+
     private func search(_ text: String, request: portal_find, finding: UInt64,
                         done: @escaping () -> Void) {
-        let findString = NSSelectorFromString("_findString:options:maxCount:")
-        guard responds(to: findString), responds(to: Self.findMatches) else {
+        let findString = Self.findString
+        guard supportsMatchList else {
             let configuration = WKFindConfiguration()
             configuration.backwards = request.backward
             configuration.caseSensitive = request.case_sensitive
             configuration.wraps = true
             return find(text, configuration: configuration) { [weak self] result in
                 guard let self, self.finding == finding else { return done() }
+                publicFindMatched = result.matchFound
                 if result.matchFound {
                     Core.found(target, token: request.token, index: 0, count: -1)
                     done()
@@ -569,27 +582,30 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
     }
 
     private func failedFind(_ request: portal_find, done: @escaping () -> Void) {
-        callAsyncJavaScript(Self.startInView, arguments: ["restore": true], in: nil,
-                            in: Self.findWorld) { [weak self] _ in
+        restoreSelection(request) { [weak self] in
             if let self { Core.found(target, token: request.token, index: 0, count: 0) }
             done()
         }
     }
 
+    private func restoreSelection(_ request: portal_find, done: @escaping () -> Void = {}) {
+        let args: [String: Any] = ["restore": true, "attempt": String(request.token)]
+        callAsyncJavaScript(Self.startInView, arguments: args, in: nil, in: Self.findWorld) { _ in done() }
+    }
+
     // Run one find through its match list before starting the next:
     // otherwise WebKit can deliver the earlier answer to the later list.
     private var waiting: [(request: portal_find, run: (@escaping () -> Void) -> Void)] = []
-    private var running: UInt64 = 0
-    private var runs: UInt64 = 0
+    private var running: portal_find?
 
     private func runNext() {
-        guard running == 0, !waiting.isEmpty else { return }
-        runs += 1
-        let run = runs
-        running = run
-        waiting.removeFirst().run({ [weak self] in
-            guard let self, self.running == run else { return }
-            self.running = 0
+        guard running == nil, !waiting.isEmpty else { return }
+        let next = waiting.removeFirst()
+        running = next.request
+        let token = next.request.token
+        next.run({ [weak self] in
+            guard let self, self.running?.token == token else { return }
+            self.running = nil
             self.runNext()
         })
     }
@@ -628,7 +644,7 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
             }
             matches(text, request: request) { [weak self] rects in
                 guard let self, self.finding == finding else { return done() }
-                if rects.isEmpty { return failedFind(request, done: done) }
+                if rects.isEmpty && !request.recount { return failedFind(request, done: done) }
                 defer { done() }
                 let token = request.token
                 // WebKit lists no more than the most the core counts, so a
@@ -681,6 +697,9 @@ private final class WebPage: WKWebView, WKNavigationDelegate, WKUIDelegate, WKDo
         waiting.removeAll()
         let hide = NSSelectorFromString("_hideFindUI")
         if responds(to: hide) { perform(hide) }
+        // The start script may already have replaced the selection with
+        // a caret. Queue its undo after WebKit's work and before any new start.
+        if let running, !running.recount { restoreSelection(running) }
     }
 
     /// The questions the page waits on, in the order it asked: JavaScript's

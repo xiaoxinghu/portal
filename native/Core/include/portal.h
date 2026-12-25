@@ -263,7 +263,15 @@ typedef struct {
     uint64_t token, origin;
     unsigned limit;
     bool backward, case_sensitive, typing;
+    bool recount; /* Count the preceding search without moving its selection. */
 } portal_find;
+
+/* A move needs the match before it. A recount needs the search it
+   accepts. Only a newer edit can discard a pending edit. */
+static inline bool portal_find_replaces(portal_find next, portal_find pending)
+{
+    return next.typing && pending.typing && next.origin == pending.origin;
+}
 
 /* Script body for the isolated find world, shared by both WebKits. */
 portal_string portal_web_find_script(void);

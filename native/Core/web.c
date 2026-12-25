@@ -116,6 +116,7 @@ struct portal_web_state {
     portal_text address;         /* The URL Emacs loaded last, or no data. */
     portal_text page;            /* The URL committed last, or no data. */
     uint64_t generation;         /* 1 + pages committed: the token of posts now. */
+    portal_text reading;         /* Text to compare on RET, only while reading. */
     portal_find query;           /* Latest find. Its origin is zero outside a reading. */
     uint64_t finding;            /* The generation that find went to. */
     int64_t zoom;                /* The level its pages show at now, in percent. */
@@ -724,6 +725,7 @@ void portal_web_state_free(struct portal_web_state *web)
     free(web->address.data);
     free(web->page.data);
     free(web->app.data);
+    free(web->reading.data);
     free(web);
 }
 
@@ -852,23 +854,32 @@ uint64_t portal_web_views_find(portal_string target, portal_string text, bool ba
         return fail_with(error, "Nothing to find");
 
     /* Give each new start its own token. Even if the platform skips the
-       first edit, the next one places that start. RET repeats the current
-       search at the full limit without advancing. */
+       first edit, the next one places that start. Accepting the same
+       text only counts, even when the search is still in flight. */
     portal_find last = web->query;
     bool reuse = last.origin && (action == FIND_TYPE || action == FIND_ACCEPT);
+    bool reading = action == FIND_TYPE || action == FIND_MOVE;
+    portal_text next = {0};
+    if (reading && !copy(text, &next))
+        return out_of_memory(error);
     uint64_t token = last.token + 1, previous = web->finding;
     web->query = (portal_find) {
         .token = token, .origin = reuse ? last.origin : token,
         .backward = reuse ? last.backward : backward, .case_sensitive = case_sensitive,
         .typing = action == FIND_TYPE, .limit = action == FIND_TYPE ? 100 : PORTAL_WEB_FIND_MAX,
+        .recount = reuse && action == FIND_ACCEPT && last.case_sensitive == case_sensitive
+            && same(text, borrow(web->reading)),
     };
     web->finding = web->generation;
     if (!portal_web_find(native, text, web->query, error)) {
+        free(next.data);
         web->query = last;
         web->finding = previous;
         return 0;
     }
-    if (action == FIND_ONCE || action == FIND_ACCEPT)
+    free(web->reading.data);
+    web->reading = next;
+    if (!reading)
         web->query.origin = 0;
     return token;
 }
@@ -880,6 +891,8 @@ bool portal_web_views_find_done(portal_string target, portal_text *error)
     if (!native || !portal_web_find_done(native, error))
         return false;
     web->query.origin = 0;
+    free(web->reading.data);
+    web->reading = (portal_text) {0};
     web->finding = 0; /* No generation accepts a late answer after cancellation. */
     return true;
 }
@@ -1075,6 +1088,8 @@ void portal_web_committed(portal_string target, portal_string url)
     if (!copy(url, &web->page)) /* Unknown: the next load loads. */
         web->page = (portal_text) {0};
     web->query.origin = 0;
+    free(web->reading.data);
+    web->reading = (portal_text) {0};
     web->generation++;
     if (web->window)
         portal_views_announce(target, PORTAL_WEB, "web");

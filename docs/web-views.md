@@ -110,7 +110,9 @@ the selection or from the bottom of the view. The search wraps at either end.
 
 Each edit searches from the same place. Type more to narrow the match or use
 `DEL` to return to the shorter text's match. If nothing matches, the last
-match stays selected. While reading, `C-s` or Command-G moves to the next
+match stays selected where the page allows access to the selection. On
+PDFs and in frames from another origin, WebKit controls the selection and
+Portal may be unable to restore it. While reading, `C-s` or Command-G moves to the next
 match and `C-r` or Command-Shift-G moves to the previous one. Further edits
 use that move's start and direction. `RET` keeps the match shown. Clearing
 the text leaves the selection in place and ends highlighting. With an empty

@@ -946,6 +946,7 @@ bool portal_web_find(portal_view *web, portal_string text, portal_find request, 
     set_integer(web, "find", (int64_t) request.token);
     set_integer(web, "origin", (int64_t) request.origin);
     set_integer(web, "limit", request.limit);
+    set_integer(web, "recount", request.recount);
     return true;
 }
 
