@@ -418,6 +418,7 @@ jobs:
       # Debian forky, testing, with glibc 2.43 and WPE WebKit 2.54, where the
       # runtime is built and tested. The digest is the multi-CPU image's.
       DEBIAN_IMAGE: debian:forky@sha256:f3671d5a279b1ae356c7318ce6cdb84c600c2063d708ee97d3cce607bebfb85a
+      DEBIAN_SNAPSHOT: 20261202T023447Z
       DEBIAN_GLIBC: '2.43'
       PORTAL_BUN_PLATFORM: ${{ matrix.bun-platform }}
       USE_CACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.cache }}
@@ -566,8 +567,8 @@ jobs:
       # Debian forky, its image pinned by digest, with the build's packages:
       # Portal's development files and WPE WebKit's, Ghostty's tic, Mesa's
       # EGL for the ghostty-fed suite, the libraries of the Emacs built on
-      # Ubuntu, and pgrep, with which test/gui-ert.sh finds what to kill. The packages are testing's of the day, so its glibc is
-      # checked: the archives' floor is the glibc they are built with.
+      # Ubuntu, and pgrep, with which test/gui-ert.sh finds what to kill.
+      # Pin the packages too: live testing has moved past glibc 2.43.
       - name: Start the build's container
         run: |
           docker pull -q "$DEBIAN_IMAGE"
@@ -575,9 +576,19 @@ jobs:
           # system's does: the gui-runner suite asks whether they are gone.
           docker run -d --init --name portal-debian -v "$RUNNER_TEMP:$RUNNER_TEMP" \
               -v "$PWD:$PWD" -w "$PWD" "$DEBIAN_IMAGE" sleep infinity
+          # Replace all live suites. The snapshot's signed metadata has
+          # expired, so relax only the expiry check for this source.
+          docker exec -i portal-debian sh -c 'cat >/etc/apt/sources.list.d/debian.sources' <<EOF
+          Types: deb
+          URIs: http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT/
+          Suites: forky
+          Components: main
+          Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+          Check-Valid-Until: no
+          EOF
           docker exec -e DEBIAN_FRONTEND portal-debian bash -euo pipefail -c '
-            apt-get update -q >/dev/null
-            apt-get install -y -q --no-install-recommends \
+            apt-get -o Acquire::Retries=3 update -q >/dev/null
+            apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends \
                 build-essential cmake ninja-build pkg-config git curl ca-certificates unzip \
                 python3 procps libgtk-3-dev libwayland-dev wayland-protocols libegl-dev libegl-mesa0 \
                 libgl1-mesa-dri ncurses-bin libncurses-dev libgnutls28-dev \
@@ -599,6 +610,7 @@ jobs:
           chmod +x "$IN_DEBIAN"
           {
             docker image inspect --format 'Image {{index .RepoDigests 0}}' "$DEBIAN_IMAGE"
+            echo "Debian snapshot $DEBIAN_SNAPSHOT"
             "$IN_DEBIAN" bash -euo pipefail -c '
               grep PRETTY_NAME /etc/os-release
               dpkg-query -W -f "\${Package} \${Version} \${Architecture}\n" libc6
@@ -621,7 +633,7 @@ jobs:
           case $glibc in
           "$DEBIAN_GLIBC"-*) ;;
           *)
-            echo "::error::Debian forky's glibc is now $glibc, not $DEBIAN_GLIBC, the archives' floor: install from a snapshot.debian.org archive of the day the image was pinned"
+            echo "::error::Debian snapshot $DEBIAN_SNAPSHOT installed glibc $glibc, expected $DEBIAN_GLIBC for the Linux archives"
             exit 1
             ;;
           esac
