@@ -159,11 +159,12 @@ graphical suite. Each holds `portal.so`, `portal-web.so`, the web views,
 `terminfo`. An archive is chosen by the CPU and the C library, glibc, never
 by distribution or desktop: its floor, in the manifest, is glibc 2.43,
 Ubuntu 26.04's. Ubuntu packages no WPE WebKit, so the jobs build and run
-CTest in a container of Debian forky, `debian:forky` pinned by digest in
-the workflow, which has the same glibc and WPE WebKit 2.0's development
-files; the job stops when forky's glibc has moved past the floor. Its
-packages are testing's of the day: when that happens, install them from a
-`snapshot.debian.org` archive of an earlier day, or move the floor.
+CTest in a Debian forky container with WPE WebKit 2.0's development files.
+The workflow pins the image by digest and the packages by `DEBIAN_SNAPSHOT`,
+a timestamp at [snapshot.debian.org](https://snapshot.debian.org/).
+When updating either pin, check both Linux jobs' environment logs for
+the snapshot and the installed `libc6`. Each job stops before building
+if the installed glibc differs from the archives' floor.
 Ghostty's library is built for that glibc and the CPU's baseline,
 `-DPORTAL_GHOSTTY_TARGET=x86_64-linux-gnu.2.43` (or `aarch64-…`)
 `-DPORTAL_GHOSTTY_CPU=baseline`, and the module and the web views for the
